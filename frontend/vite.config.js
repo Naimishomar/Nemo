@@ -1,18 +1,11 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import { readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 
-// Three static pages, each its own entry, so URLs stay /, /download.html, /privacy.html.
-export default defineConfig({
-  plugins: [react(), tailwindcss()],
-  build: {
-    rollupOptions: {
-      input: {
-        home: resolve(import.meta.dirname, 'index.html'),
-        download: resolve(import.meta.dirname, 'download.html'),
-        privacy: resolve(import.meta.dirname, 'privacy.html'),
-      },
-    },
-  },
-})
+// Every .html file at the root is a page, so URLs stay /features.html, /guide.html and so on.
+const dir = import.meta.dirname
+const input = Object.fromEntries(readdirSync(dir).filter(f => f.endsWith('.html')).map(f => [f.slice(0, -5), resolve(dir, f)]))
+
+export default defineConfig({ plugins: [react(), tailwindcss()], build: { rollupOptions: { input } } })

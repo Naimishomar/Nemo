@@ -1,18 +1,13 @@
 import { useEffect, useState } from 'react'
-import { Announce, Footer, Nav } from '../components/Chrome.jsx'
-import { Accent, AppleLogo, Button, GITHUB, H2, Kicker, Lead, Reveal, Wrap } from '../components/ui.jsx'
+import { Page } from '../components/Chrome.jsx'
+import { Accent, AppleLogo, BAND, Button, CARD, Code, GITHUB, H2, Kicker, Lead, Reveal, Wrap } from '../components/ui.jsx'
 import { Chip, Incoming, Options, Pill, Preview } from '../components/AppUI.jsx'
 import Demo from '../components/Demo.jsx'
 
-const CARD = 'rounded-[28px] border border-cream/10 bg-bg2'
-const BAND = 'border-y border-cream/10 bg-bg2'
 
 export default function Home() {
   return (
-    <>
-      <Announce />
-      <Nav />
-      <main>
+    <Page announce>
         <Hero />
         <Works />
         <How />
@@ -24,9 +19,7 @@ export default function Home() {
         <Roles />
         <Faq />
         <Final />
-      </main>
-      <Footer wordmark />
-    </>
+    </Page>
   )
 }
 
@@ -51,7 +44,7 @@ function Hero() {
         <p className="mt-4 text-[13px] text-cream/40">Free during beta · macOS on Apple Silicon · Your voice never leaves your Mac</p>
 
         <Reveal id="demo" className="relative mx-auto mt-16 max-w-[1180px]">
-          <div className="relative mx-auto aspect-[1100/640] overflow-hidden rounded-3xl bg-bg shadow-[0_0_0_1px_rgba(243,236,226,.09),0_50px_120px_-30px_rgba(255,107,61,.18),0_40px_100px_-40px_rgba(0,0,0,.9)] max-sm:aspect-[380/640] max-sm:max-w-[420px]">
+          <div className="relative mx-auto aspect-[1100/640] overflow-hidden rounded-3xl bg-[#0d0d0d] shadow-[0_0_0_1px_rgba(243,236,226,.09),0_50px_120px_-30px_rgba(255,107,61,.18),0_40px_100px_-40px_rgba(0,0,0,.9)] max-sm:aspect-[380/640] max-sm:max-w-[420px]">
             <Demo title="Nemo demo: a spoken request becomes a tagged message, then the owner accepts" />
           </div>
           <div className="mt-[18px] flex flex-wrap justify-center gap-x-[22px] gap-y-2.5 text-[13px] text-cream/40">
@@ -104,7 +97,7 @@ function How() {
           <Step n="01" title="Hold ⌥ Space and speak" vis={
             <div className="flex flex-col items-center gap-[22px]">
               <div className="flex gap-2">
-                {['⌥', 'Space'].map(k => <span key={k} className={`grid h-[46px] place-items-center rounded-[10px] border border-[#333438] bg-[#1f1f22] px-4 text-[15px] font-semibold shadow-[0_3px_0_#2a2b2f] ${k === 'Space' ? 'min-w-[150px]' : 'min-w-[46px]'}`}>{k}</span>)}
+                {['⌥', 'Space'].map(k => <span key={k} className={`grid h-[46px] place-items-center rounded-[10px] border border-keyedge bg-key px-4 text-[15px] font-semibold shadow-[0_3px_0_var(--color-keyedge)] ${k === 'Space' ? 'min-w-[150px]' : 'min-w-[46px]'}`}>{k}</span>)}
               </div>
               <Pill>Aman ko bolo staging deploy kar de…</Pill>
             </div>
@@ -163,11 +156,11 @@ function Asks() {
             ))}
           </ul>
         </Reveal>
-        <Reveal className="relative flex min-h-[440px] items-end justify-center overflow-hidden rounded-[32px] border border-cream/10 bg-[radial-gradient(120%_100%_at_80%_0%,#2a1d17,#141312_50%,#101010)] px-[18px] pb-[34px] pt-7 sm:min-h-[520px] sm:px-9 sm:pt-10">
+        <Reveal className="relative flex min-h-[440px] items-end justify-center overflow-hidden rounded-[32px] border border-cream/10 bg-[radial-gradient(120%_100%_at_80%_0%,rgba(255,107,61,.16),var(--color-bg2)_55%,var(--color-bg))] px-[18px] pb-[34px] pt-7 sm:min-h-[520px] sm:px-9 sm:pt-10">
           {/* the app it floats over, filler only */}
-          <div aria-hidden="true" className="absolute -right-10 left-11 top-0 h-[280px] rounded-2xl border border-cream/10 bg-[#1c1c1e] opacity-90">
-            <div className="flex h-[38px] items-center gap-[7px] border-b border-cream/10 px-3.5">{[0, 1, 2].map(i => <i key={i} className="size-[11px] rounded-full bg-[#333]" />)}</div>
-            <div className="flex flex-col gap-3.5 px-6 py-[22px]">{[38, 82, 64, 30, 76, 52].map(w => <span key={w} className="h-[9px] rounded-[5px] bg-[#2a2a2d]" style={{ width: `${w}%` }} />)}</div>
+          <div aria-hidden="true" className="absolute -right-10 left-11 top-0 h-[280px] rounded-2xl border border-cream/10 bg-fill1 opacity-90">
+            <div className="flex h-[38px] items-center gap-[7px] border-b border-cream/10 px-3.5">{[0, 1, 2].map(i => <i key={i} className="size-[11px] rounded-full bg-fill2" />)}</div>
+            <div className="flex flex-col gap-3.5 px-6 py-[22px]">{[38, 82, 64, 30, 76, 52].map(w => <span key={w} className="h-[9px] rounded-[5px] bg-fill2" style={{ width: `${w}%` }} />)}</div>
           </div>
           <div key={k} className="relative flex w-full animate-[rise_.45s_cubic-bezier(.2,.8,.2,1)] flex-col items-center gap-3">
             <Options items={a.o} pick={picked ? 0 : -1} />
@@ -200,7 +193,7 @@ function Languages() {
           <div role="tablist" className="inline-flex gap-0.5 rounded-full border border-cream/15 p-1">
             {Object.entries(SAID).map(([code, [label]]) => (
               <button key={code} role="tab" aria-selected={l === code} onClick={() => setL(code)}
-                className={`h-10 cursor-pointer rounded-full px-[13px] text-sm font-medium transition-colors duration-300 sm:px-5 sm:text-[15px] ${l === code ? 'bg-cream text-[#111]' : 'text-cream/65'}`}>{label}</button>
+                className={`h-10 cursor-pointer rounded-full px-[13px] text-sm font-medium transition-colors duration-300 sm:px-5 sm:text-[15px] ${l === code ? 'bg-cream text-oncream' : 'text-cream/65'}`}>{label}</button>
             ))}
           </div>
           <div key={l} dir={l === 'ur' ? 'rtl' : 'ltr'}
@@ -351,7 +344,7 @@ function Privacy() {
             </Reveal>
           ))}
         </div>
-        <Reveal className="mt-10"><Button href="/privacy.html" variant="ghost" small>How your data is handled →</Button></Reveal>
+        <Reveal className="mt-10 flex flex-wrap gap-3"><Button href="/privacy.html" variant="ghost" small>How your data is handled →</Button><Button href="/how-it-works.html" variant="ghost" small>How it works under the hood →</Button></Reveal>
       </Wrap>
     </section>
   )
@@ -399,9 +392,6 @@ const FAQ = [
   ['Windows or Linux?', 'Not yet. macOS on Apple Silicon comes first; Windows and Linux are on the roadmap.'],
 ]
 
-function Code({ children }) {
-  return <code className="rounded-[5px] bg-bg3 px-1.5 py-px text-[.9em]">{children}</code>
-}
 
 function Faq() {
   return (

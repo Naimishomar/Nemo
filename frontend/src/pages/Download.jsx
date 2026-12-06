@@ -1,4 +1,4 @@
-import { Footer, Nav } from '../components/Chrome.jsx'
+import { Page } from '../components/Chrome.jsx'
 import { AppleLogo, Button, GITHUB, Lead, Wrap } from '../components/ui.jsx'
 
 const CARD = 'rounded-[28px] border border-cream/10 bg-bg2 p-[34px]'
@@ -30,9 +30,8 @@ const MODELS = [
 export default function Download() {
   const note = platformNote()
   return (
-    <>
-      <Nav cta="none" />
-      <main className="pb-[120px] pt-[90px]">
+    <Page>
+      <div className="pb-[120px] pt-[90px]">
         <Wrap>
           <span className="mb-7 inline-flex h-8 items-center gap-2 rounded-full border border-cream/15 px-3.5 text-[13px] text-cream/65">
             <i className="size-1.5 rounded-full bg-coral shadow-[0_0_0_4px_rgba(255,107,61,.18)]" />Beta
@@ -70,7 +69,7 @@ export default function Download() {
             <div className={CARD}>
               <h3 className="text-[22px] font-semibold">Build from source</h3>
               <p className="mt-2 text-[15.5px] text-cream/65">Nemo is open source. You need Rust and Homebrew.</p>
-              <pre className="mt-4 overflow-auto rounded-[14px] border border-cream/10 bg-[#0a0a0a] px-5 py-[18px] font-mono text-[13.5px] leading-relaxed">{`brew install llama.cpp protobuf
+              <pre className="mt-4 overflow-auto rounded-[14px] border border-cream/10 bg-code px-5 py-[18px] font-mono text-[13.5px] leading-relaxed">{`brew install llama.cpp protobuf
 git clone ${GITHUB}
 cd Nemo/desktop
 cp .env.example .env   # set the relay URL
@@ -91,8 +90,7 @@ cargo run --release`}</pre>
             </table>
           </div>
         </Wrap>
-      </main>
-      <Footer />
-    </>
+      </div>
+    </Page>
   )
 }

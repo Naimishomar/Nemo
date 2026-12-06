@@ -1,4 +1,4 @@
-import { Footer, Nav } from '../components/Chrome.jsx'
+import { Page } from '../components/Chrome.jsx'
 import { GITHUB, Kicker, Lead, Wrap } from '../components/ui.jsx'
 
 const STORED = [
@@ -22,9 +22,8 @@ function Section({ title, children }) {
 
 export default function Privacy() {
   return (
-    <>
-      <Nav />
-      <main className="pb-[120px] pt-[90px]">
+    <Page>
+      <div className="pb-[120px] pt-[90px]">
         <Wrap>
           <div className="max-w-[760px]">
             <Kicker>Privacy</Kicker>
@@ -56,8 +55,7 @@ export default function Privacy() {
             </Section>
           </div>
         </Wrap>
-      </main>
-      <Footer />
-    </>
+      </div>
+    </Page>
   )
 }

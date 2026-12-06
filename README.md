@@ -129,8 +129,9 @@ Not built yet:
 
 ## Website
 
-`frontend/` is the marketing site, React + Tailwind CSS v4 on Vite: home, download and privacy
-pages. The product demo is a React component (`src/components/Demo.jsx`) built with the app's own
+`frontend/` is the marketing site, React + Tailwind CSS v4 on Vite: home, features, how it works,
+integrations, voice guide, use cases, self-host, changelog, roadmap, download and privacy. Matte
+black by default, with a light theme toggle in the nav. Each root `.html` file is a page. The product demo is a React component (`src/components/Demo.jsx`) built with the app's own
 UI tokens; `?beat=N` shows a still.
 
 ```sh
