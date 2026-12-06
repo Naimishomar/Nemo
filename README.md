@@ -33,7 +33,7 @@ Speech-to-text and the language model run **on the laptop**. English, Hinglish, 
 | `desktop/` | The app (Rust, [Rune](https://github.com/anomalyco/rune) UI): hotkey, mic, Whisper, local LLM, routing, Slack, trackers |
 | `relay/` | Small server (Rust, tonic gRPC): live delivery between laptops, handoff records, follow-ups, Slack OAuth broker |
 | `proto/nemo.proto` | The protocol between the app and the relay |
-| `website/` | Marketing site (React + Tailwind) with the animated product demo |
+| `frontend/` | Marketing site (React + Tailwind) with the animated product demo |
 
 ## How data is kept
 
@@ -129,12 +129,12 @@ Not built yet:
 
 ## Website
 
-`website/` is the marketing site, React + Tailwind CSS v4 on Vite: home, download and privacy
+`frontend/` is the marketing site, React + Tailwind CSS v4 on Vite: home, download and privacy
 pages. The product demo is a React component (`src/components/Demo.jsx`) built with the app's own
 UI tokens; `?beat=N` shows a still.
 
 ```sh
-cd website
+cd frontend
 npm install
 npm run dev      # local preview
 npm run build    # static files in dist/, deploy to any static host
