@@ -69,7 +69,7 @@
 [data-theme="dark"] { color-scheme: dark; }
 
 @layer base {
-  html { scroll-behavior: smooth; background: var(--color-bg); }
+  html { background: var(--color-bg); } /* smooth scrolling comes from Lenis (App.jsx) */
   body {
     @apply bg-bg text-cream font-sans antialiased overflow-x-hidden;
     line-height: 1.55;
