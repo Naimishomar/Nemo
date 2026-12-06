@@ -1,7 +1,7 @@
 # Nemo
 
 Voice-first handoffs for teams. Hold a hotkey, say what you need, and Nemo posts it in the right
-Slack channel with the right person tagged, opens or updates the ticket in your tracker, and keeps
+channel on Slack, Microsoft Teams, Google Chat or Discord with the right person tagged, opens or updates the ticket in your tracker, and keeps
 following up until someone owns it.
 
 > "Aman ko bolo staging deploy kar de, devops me ticket bana do, 2 ghante me check karna, nahi kare to Rahul ko batana"
@@ -10,7 +10,7 @@ Nemo shows a preview (`#devops @Aman`, *New Jira ticket in DEVOPS*, *Check in 2h
 asks "Bhej doon?", and on "haan":
 
 1. creates the ticket (or comments on an existing one, e.g. "DEVOPS-12 me add kar do") and assigns it,
-2. posts to Slack with the mention and the ticket link,
+2. posts to the chat platform with the mention and the ticket link (say "teams me" or "discord pe" to pick one),
 3. delivers it to Aman's laptop if he runs Nemo: a card with **Accept / Busy / Done**, read aloud,
 4. reminds Aman if nobody answers by the follow-up time (in Nemo and in the Slack thread), then escalates to Rahul,
 5. tells you what happened: delivered, heard, accepted, busy, done, reminded, escalated.
@@ -35,7 +35,7 @@ Speech-to-text and the language model run **on the laptop**. English, Hinglish, 
 
 ## How data is kept
 
-- **Account tokens** (Slack, Plane, Jira, Linear) are stored only in the laptop's OS keychain. They
+- **Account tokens** (Slack, Teams, Google Chat, Discord, Plane, Jira, Linear) are stored only in the laptop's OS keychain. They
   are never stored on the relay or in R2. On a new laptop, press Connect again.
 - **Handoff records** and messages waiting for an offline laptop are stored in Cloudflare R2 only,
   and deleted **30 days** after they were created (the relay sweeps hourly; adding a 30-day
@@ -59,7 +59,7 @@ cargo run -p nemo --release
 In the window:
 
 1. **AI models.** Download a voice model and an AI model. The recommended pick depends on your RAM.
-2. **Accounts.** Connect Slack (opens the browser). Optionally connect Plane, Jira or Linear with an API key.
+2. **Accounts.** Connect Slack, Teams, Google Chat or Discord (opens the browser). Optionally connect Plane, Jira or Linear with an API key.
 3. Hold **alt+space** and speak.
 
 Headless UI snapshots: `cargo run -p nemo -- --snap out.png --scene handoffs --settle --scale 2`
@@ -77,16 +77,31 @@ cargo run -p nemo-relay --release
 | `NEMO_RELAY_ADDR` | Listen address, e.g. `0.0.0.0:7443` |
 | `NEMO_TLS_CERT`, `NEMO_TLS_KEY` | PEM files. Required unless the address is loopback |
 | `NEMO_PUBLIC_URL` | Public https base. Slack redirects to `<this>/oauth/slack/callback` |
-| `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET` | Your Slack app (api.slack.com/apps) |
+| `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET` | Slack app (api.slack.com/apps) |
+| `MS_CLIENT_ID`, `MS_CLIENT_SECRET` | Microsoft Entra ID app registration (multitenant) for Teams |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google Cloud OAuth client (Web application) for Google Chat |
+| `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_BOT_TOKEN` | Discord application with a bot |
 | `R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Cloudflare R2 bucket for records |
 
-The relay refuses to start if any value is missing.
+Each chat provider is on when all of its values are set and off when they are all empty; at least
+one is required. The relay refuses to start if a required value is missing or a provider is half set.
 
-### Slack app setup (once)
+### Provider setup (once per provider you turn on)
 
-- **User token scopes:** `chat:write`, `users:read`, `users:read.email`, `channels:read`, `groups:read`
-- **Redirect URL:** `<NEMO_PUBLIC_URL>/oauth/slack/callback`
-- Turn on **Manage Distribution** so other workspaces can connect.
+Every redirect URL has the form `<NEMO_PUBLIC_URL>/oauth/<provider>/callback`.
+
+- **Slack:** user token scopes `chat:write`, `users:read`, `users:read.email`, `channels:read`,
+  `groups:read`; redirect `…/oauth/slack/callback`; turn on **Manage Distribution**.
+- **Microsoft Teams:** an Entra ID app registration for any organisation's accounts, a client
+  secret, redirect `…/oauth/teams/callback`, and delegated Graph permissions `User.Read`,
+  `User.ReadBasic.All`, `Team.ReadBasic.All`, `Channel.ReadBasic.All`, `ChannelMessage.Send`,
+  `TeamMember.Read.All`, `offline_access`. `TeamMember.Read.All` needs admin consent in each tenant.
+- **Google Chat:** a Google Cloud project with the Chat API (configured as a Chat app) and People
+  API enabled, an OAuth client of type Web application, redirect `…/oauth/gchat/callback`. Users
+  must be on Google Workspace.
+- **Discord:** an application with a bot, redirect `…/oauth/discord/callback`, and the
+  **Server Members Intent** enabled. Connecting adds Nemo's bot to the chosen server. Discord only
+  lets bots post, so messages appear from the bot as "**Name**: message".
 
 ## Tests
 
@@ -99,11 +114,12 @@ cargo test --workspace
 Working and tested: voice pipeline, routing, the relay (delivery, records, reminders, escalation,
 30-day retention), and the UI.
 
-Not yet verified against live services: the Slack OAuth round trip, and the Plane, Jira and Linear
-API calls.
+Not yet verified against live services: the OAuth round trips, the Slack, Teams, Google Chat and
+Discord API calls, and the Plane, Jira and Linear API calls.
 
 Not built yet:
-- Google Chat, Teams, Discord and WhatsApp
+- WhatsApp
+- DMs on Teams, Google Chat and Discord (Slack only for now)
 - a team directory (route "the DevOps team" to a person)
 - team-wide escalation rules
 - closing the ticket when the owner marks it Done

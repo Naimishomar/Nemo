@@ -1,11 +1,14 @@
-//! Everything that isn't drawing: mic, speech-to-text, the local LLM, routing, Slack and the relay.
+//! Everything that isn't drawing: mic, speech-to-text, the local LLM, routing, chat platforms,
+//! trackers and the relay.
 //! The UI only sends it presses and commands; it pushes state back through the overlay handle.
 
 use crate::models::{self, Kind, Settings};
 use crate::route::Answer;
 use crate::trackers::{self, Project, Tracker};
 use crate::ui::{AppState, Cmd, HandoffRow, Incoming, Phase, Preview, Ui};
-use crate::{accounts, audio, config::Config, llm, pb, relay, route, slack, stt};
+use crate::chat::{self, Chat};
+use crate::{accounts, audio, config::Config, llm, pb, relay, route, stt};
+use std::collections::HashMap;
 use anyhow::{anyhow, Result};
 use rune::{AppHandle, OverlayHandle};
 use std::sync::{mpsc, Arc, Mutex, OnceLock, RwLock as StdRwLock};
@@ -30,9 +33,10 @@ enum TicketPlan {
 }
 
 struct Draft {
-    channel: Option<slack::Channel>, // None: a DM to the recipient
-    recipient: Option<slack::User>,
-    escalate: Option<slack::User>,
+    chat: &'static str,
+    channel: Option<chat::Channel>, // None: a DM to the recipient
+    recipient: Option<chat::User>,
+    escalate: Option<chat::User>,
     follow_up: Option<Duration>,
     ticket: Option<TicketPlan>,
     urgent: bool,
@@ -78,10 +82,11 @@ impl Draft {
 #[derive(Default)]
 struct Session {
     turns: Vec<String>,
-    channel: Option<slack::Channel>,
+    chat: Option<&'static str>,
+    channel: Option<chat::Channel>,
     direct: bool,
-    recipient: Option<slack::User>,
-    escalate: Option<slack::User>,
+    recipient: Option<chat::User>,
+    escalate: Option<chat::User>,
     language: Option<String>,
     ticket: Option<TicketPlan>,
     draft: Option<Draft>,
@@ -110,17 +115,21 @@ pub struct Engine {
     ui: OverlayHandle<Ui>,
     app: OnceLock<AppHandle<AppState>>,
     brain: RwLock<Option<Brain>>,
-    slack: StdRwLock<Option<Arc<slack::Slack>>>,
-    /// the connected account's token, for the relay connection; None until the user connects
-    token: watch::Sender<Option<String>>,
+    chats: StdRwLock<HashMap<&'static str, Arc<Chat>>>,
+    /// one relay connection per chat platform, identified by that platform's account
+    links: HashMap<&'static str, Link>,
     session: AsyncMutex<Session>,
-    relay: relay::Relay,
     mic: Mutex<mpsc::Sender<Mic>>,
     settings: Mutex<Settings>,
     trackers: StdRwLock<Vec<Arc<Tracker>>>,
-    me: StdRwLock<String>,
     /// the task last shown to us, answerable by voice for a few minutes
-    last_incoming: Mutex<Option<(u64, Instant)>>,
+    last_incoming: Mutex<Option<(&'static str, u64, Instant)>>,
+}
+
+struct Link {
+    relay: relay::Relay,
+    /// None until the platform is connected
+    auth: watch::Sender<Option<pb::Auth>>,
 }
 
 /// How long "haan kar dunga" after a card still answers that card.
@@ -136,14 +145,12 @@ impl Engine {
             ui,
             app: OnceLock::new(),
             brain: RwLock::new(None),
-            slack: StdRwLock::new(None),
-            token: watch::channel(None).0,
+            chats: StdRwLock::new(HashMap::new()),
+            links: chat::PROVIDERS.into_iter().map(|p| (p, Link { relay: relay::Relay::default(), auth: watch::channel(None).0 })).collect(),
             session: AsyncMutex::new(Session::default()),
-            relay: relay::Relay::default(),
             mic: Mutex::new(mic_tx),
             settings: Mutex::new(Settings::load()),
             trackers: StdRwLock::new(vec![]),
-            me: StdRwLock::new(String::new()),
             last_incoming: Mutex::new(None),
         });
         let me = e.clone();
@@ -157,17 +164,48 @@ impl Engine {
 
     /// Called once the window exists: connect services and load whatever models are already chosen.
     pub fn start(self: &Arc<Self>, app: AppHandle<AppState>) {
+        // An accessory app doesn't take focus at launch; bring the window to the front.
+        app.open();
         let _ = self.app.set(app);
+        for p in chat::PROVIDERS {
+            let me = self.clone();
+            self.rt.spawn(async move {
+                match tokio::task::spawn_blocking(move || accounts::load_chat(p)).await {
+                    Ok(Ok(Some(acc))) => {
+                        me.use_chat(p, acc).await;
+                        me.refresh_handoffs();
+                    }
+                    Ok(Ok(None)) => {}
+                    Ok(Err(e)) => me.status(format!("Keychain: {e}")),
+                    Err(e) => me.status(format!("Keychain: {e}")),
+                }
+            });
+            let me = self.clone();
+            self.rt.spawn(async move {
+                let link = &me.links[p];
+                let on = me.clone();
+                link.relay.run(me.cfg.relay_url.clone(), link.auth.subscribe(), move |ev| on.inbound(p, ev)).await;
+            });
+        }
+        // Tokens that expire are refreshed before they do; a new token reconnects the relay link.
         let me = self.clone();
         self.rt.spawn(async move {
-            match tokio::task::spawn_blocking(accounts::load_slack).await {
-                Ok(Ok(Some(acc))) => {
-                    me.use_slack(acc).await;
-                    me.refresh_handoffs();
+            loop {
+                tokio::time::sleep(Duration::from_secs(600)).await;
+                for (p, c) in me.chats() {
+                    match c.auth.relay_auth().await {
+                        Ok(a) => {
+                            me.links[p].auth.send_if_modified(|cur| {
+                                let changed = cur.as_ref().is_none_or(|c| c.token != a.token);
+                                if changed {
+                                    *cur = Some(a);
+                                }
+                                changed
+                            });
+                        }
+                        Err(e) => me.status(format!("{}: {e:#}. Connect again from Accounts.", chat::title(p))),
+                    }
                 }
-                Ok(Ok(None)) => {}
-                Ok(Err(e)) => me.status(format!("Keychain: {e}")),
-                Err(e) => me.status(format!("Keychain: {e}")),
             }
         });
         for kind in trackers::KINDS {
@@ -185,11 +223,6 @@ impl Engine {
                 }
             });
         }
-        let me = self.clone();
-        self.rt.spawn(async move {
-            let on = me.clone();
-            me.relay.run(me.cfg.relay_url.clone(), me.token.subscribe(), move |ev| on.inbound(ev)).await;
-        });
         self.reload();
         self.ui.show();
     }
@@ -200,8 +233,12 @@ impl Engine {
         }
     }
 
-    fn slack(&self) -> Option<Arc<slack::Slack>> {
-        self.slack.read().unwrap().clone()
+    fn chats(&self) -> HashMap<&'static str, Arc<Chat>> {
+        self.chats.read().unwrap().clone()
+    }
+
+    fn chat(&self, provider: &str) -> Option<Arc<Chat>> {
+        self.chats.read().unwrap().get(provider).cloned()
     }
 
     fn trackers(&self) -> Vec<Arc<Tracker>> {
@@ -258,49 +295,64 @@ impl Engine {
         });
     }
 
-    /// Reloads the handoff list (last 30 days) from the relay into the window.
+    /// Reloads the handoff list (last 30 days, every connected platform) into the window.
     pub fn refresh_handoffs(self: &Arc<Self>) {
-        let (Some(token), Some(slack)) = (self.token.borrow().clone(), self.slack()) else { return };
+        let chats = self.chats();
+        if chats.is_empty() {
+            return;
+        }
         let me = self.clone();
         self.rt.spawn(async move {
-            match relay::tasks(&me.cfg.relay_url, &token).await {
-                Ok(tasks) => {
-                    let now = now_ms();
-                    let rows: Vec<HandoffRow> = tasks.iter().map(|t| handoff_row(t, &slack, now)).collect();
-                    me.app_update(move |s| s.handoffs = rows);
+            let now = now_ms();
+            let mut rows: Vec<(u64, HandoffRow)> = vec![];
+            for c in chats.values() {
+                let r = async { relay::tasks(&me.cfg.relay_url, c.auth.relay_auth().await?).await }.await;
+                match r {
+                    Ok(tasks) => rows.extend(tasks.iter().map(|t| (t.seq, handoff_row(t, c, now)))),
+                    Err(e) => eprintln!("[nemo] handoffs ({}): {e:#}", c.provider),
                 }
-                Err(e) => eprintln!("[nemo] handoffs: {e:#}"),
             }
+            rows.sort_by(|a, b| b.0.cmp(&a.0));
+            let rows: Vec<HandoffRow> = rows.into_iter().map(|(_, r)| r).collect();
+            me.app_update(move |s| s.handoffs = rows);
         });
     }
 
     // ---- accounts -----------------------------------------------------------------------
 
-    async fn use_slack(&self, acc: accounts::SlackAccount) {
-        match slack::Slack::load(&acc.token).await {
-            Ok(s) => {
-                eprintln!("[nemo] slack: {} channels, {} people", s.channels.len(), s.users.len());
-                *self.slack.write().unwrap() = Some(Arc::new(s));
-                *self.me.write().unwrap() = acc.user_name.clone();
-                self.token.send_replace(Some(acc.token.clone()));
-                let label = acc.label();
-                self.app_update(move |s| s.slack = Some(label));
+    async fn use_chat(&self, provider: &'static str, acc: accounts::ChatAccount) {
+        let label = acc.label();
+        let auth = Arc::new(chat::Auth::new(&self.cfg.relay_url, acc));
+        let r = async {
+            let c = Chat::load(provider, auth.clone()).await?;
+            let a = auth.relay_auth().await?;
+            anyhow::Ok((c, a))
+        }
+        .await;
+        match r {
+            Ok((c, a)) => {
+                eprintln!("[nemo] {provider}: {} channels, {} people", c.channels.len(), c.users.len());
+                self.chats.write().unwrap().insert(provider, Arc::new(c));
+                self.links[provider].auth.send_replace(Some(a));
+                self.app_update(move |s| {
+                    s.chats.insert(provider, label);
+                });
             }
-            Err(e) => self.status(format!("Slack: {e}. Connect again from Accounts.")),
+            Err(e) => self.status(format!("{}: {e:#}. Connect again from Accounts.", chat::title(provider))),
         }
     }
 
     /// The Connect button: browser sign-in through the relay, token into the keychain.
-    pub fn connect_slack(self: &Arc<Self>) {
+    pub fn connect_chat(self: &Arc<Self>, provider: &'static str) {
         let me = self.clone();
-        self.app_update(|s| s.connecting = true);
+        self.app_update(move |s| s.connecting = Some(provider));
         self.rt.spawn(async move {
             let r: Result<()> = async {
                 let mut raw = [0u8; 24];
                 getrandom::fill(&mut raw).map_err(|e| anyhow!("random: {e}"))?;
                 let state: String = raw.iter().map(|b| format!("{b:02x}")).collect();
                 let app = me.app.get().cloned();
-                let a = relay::link(&me.cfg.relay_url, "slack", &state, move |url| {
+                let a = relay::link(&me.cfg.relay_url, provider, &state, move |url| {
                     if let Some(app) = app {
                         app.update(move |_, tx| {
                             if let Err(e) = tx.open_url(&url) {
@@ -310,32 +362,34 @@ impl Engine {
                     }
                 })
                 .await?;
-                let acc = accounts::SlackAccount { token: a.token, user_id: a.user_id, user_name: a.user_name, team_id: a.team_id, team_name: a.team_name };
+                let acc = accounts::ChatAccount::from(a);
                 let saved = acc.clone();
-                tokio::task::spawn_blocking(move || accounts::save_slack(&saved)).await??;
-                me.use_slack(acc).await;
+                tokio::task::spawn_blocking(move || accounts::save_chat(&saved)).await??;
+                me.use_chat(provider, acc).await;
                 me.refresh_handoffs();
                 Ok(())
             }
             .await;
             if let Err(e) = r {
-                me.status(format!("Slack not connected: {e:#}"));
+                me.status(format!("{} not connected: {e:#}", chat::title(provider)));
             }
-            me.app_update(|s| s.connecting = false);
+            me.app_update(|s| s.connecting = None);
             me.reload();
         });
     }
 
-    pub fn disconnect_slack(self: &Arc<Self>) {
+    pub fn disconnect_chat(self: &Arc<Self>, provider: &'static str) {
         let me = self.clone();
         self.rt.spawn(async move {
-            if let Ok(Err(e)) = tokio::task::spawn_blocking(accounts::forget_slack).await {
+            if let Ok(Err(e)) = tokio::task::spawn_blocking(move || accounts::forget_chat(provider)).await {
                 me.status(format!("Keychain: {e}"));
             }
-            *me.slack.write().unwrap() = None;
-            me.token.send_replace(None);
-            me.app_update(|s| s.slack = None);
-            me.reload();
+            me.chats.write().unwrap().remove(provider);
+            me.links[provider].auth.send_replace(None);
+            me.app_update(move |s| {
+                s.chats.remove(provider);
+            });
+            me.refresh_handoffs();
         });
     }
 
@@ -513,11 +567,11 @@ impl Engine {
             }
             return Ok(());
         };
-        if self.slack().is_none() {
+        if self.chats.read().unwrap().is_empty() {
             if let Some(a) = self.app.get() {
                 a.open();
             }
-            return Err(anyhow!("Pehle Slack connect karo"));
+            return Err(anyhow!(NO_CHAT));
         }
         self.show(Phase::Thinking, "", preview.clone());
 
@@ -538,17 +592,20 @@ impl Engine {
     }
 
     async fn process(self: &Arc<Self>, llm: &llm::Llm, text: String) -> Result<()> {
-        let slack = self.slack().ok_or_else(|| anyhow!("Pehle Slack connect karo"))?;
+        let chats = self.chats();
+        if chats.is_empty() {
+            return Err(anyhow!(NO_CHAT));
+        }
         let trackers = self.trackers();
         let mut s = self.session.lock().await;
 
         // A short answer right after a task card answers that task.
         if s.idle() {
             if let Some(a) = route::answer(&text) {
-                let recent = self.last_incoming.lock().unwrap().filter(|(_, at)| at.elapsed() < ANSWER_WINDOW).map(|(seq, _)| seq);
-                if let Some(seq) = recent {
+                let recent = self.last_incoming.lock().unwrap().filter(|(.., at)| at.elapsed() < ANSWER_WINDOW).map(|(p, seq, _)| (p, seq));
+                if let Some((p, seq)) = recent {
                     drop(s);
-                    self.answer(seq, a, &text).await;
+                    self.answer(p, seq, a, &text).await;
                     return Ok(());
                 }
             }
@@ -583,16 +640,32 @@ impl Engine {
         let said = s.turns.join("\n");
         // Routing is deterministic and runs before any model call, so a missing answer costs no model time.
         let (head, tail) = route::split_escalation(&said);
-        if let Some(c) = route::channel(&head, &slack.channels) {
-            s.channel = Some(c.clone());
+        // Which platform: named ("teams me"), else the one whose channel was named, else the only one.
+        if s.chat.is_none() {
+            s.chat = route::platform(&said).filter(|p| chats.contains_key(p));
         }
-        s.direct |= route::direct(&said);
-        if let Some(u) = route::user(&head, &slack.users) {
-            s.recipient = Some(u.clone());
+        let order: Vec<&Arc<Chat>> = chat::PROVIDERS.iter().filter_map(|p| chats.get(p)).filter(|c| s.chat.is_none_or(|p| p == c.provider)).collect();
+        if s.channel.is_none() {
+            if let Some((c, ch)) = order.iter().find_map(|c| route::channel(&head, &c.channels).map(|ch| (c, ch.clone()))) {
+                s.chat = Some(c.provider);
+                s.channel = Some(ch);
+            }
         }
-        if let Some(u) = tail.as_deref().and_then(|t| route::user(t, &slack.users)) {
+        if s.chat.is_none() && chats.len() == 1 {
+            s.chat = chats.keys().next().copied();
+        }
+        let people: Vec<&Arc<Chat>> = match s.chat {
+            Some(p) => vec![&chats[p]],
+            None => order.clone(),
+        };
+        if let Some((c, u)) = people.iter().find_map(|c| route::user(&head, &c.users).map(|u| (c.provider, u.clone()))) {
+            s.chat.get_or_insert(c);
+            s.recipient = Some(u);
+        }
+        if let Some(u) = s.chat.and_then(|p| tail.as_deref().and_then(|t| route::user(t, &chats[p].users))) {
             s.escalate = Some(u.clone());
         }
+        s.direct |= route::direct(&said) && s.chat.is_some_and(|p| chats[p].can_dm());
         if let Some(l) = route::language(&said) {
             s.language = Some(l.to_string());
         }
@@ -624,9 +697,14 @@ impl Engine {
         }
 
         if s.channel.is_none() && !s.direct {
-            self.ask(if s.recipient.is_some() { "Kis group me bhejun? Ya DM?" } else { "Kis group me bhejun?" }, None);
+            let dm = s.recipient.is_some() && s.chat.is_some_and(|p| chats[p].can_dm());
+            self.ask(if dm { "Kis group me bhejun? Ya DM?" } else { "Kis group me bhejun?" }, None);
             return Ok(());
         }
+        let Some(chat) = s.chat else {
+            self.ask("Slack, Teams, Google Chat ya Discord?", None);
+            return Ok(());
+        };
         if s.channel.is_none() && s.recipient.is_none() {
             self.ask("Kisko bhejna hai?", None);
             return Ok(());
@@ -640,6 +718,7 @@ impl Engine {
         // A follow-up needs an owner; an escalation contact implies hourly checks if no time was said.
         let follow_up = s.recipient.as_ref().and(route::follow_up(&said).or(s.escalate.as_ref().map(|_| Duration::from_secs(3600))));
         let d = Draft {
+            chat,
             channel: s.channel.clone(),
             recipient: s.recipient.clone(),
             escalate: s.escalate.clone().filter(|_| follow_up.is_some()),
@@ -658,10 +737,10 @@ impl Engine {
     }
 
     async fn send(self: &Arc<Self>) -> Result<()> {
-        let slack = self.slack().ok_or_else(|| anyhow!("Pehle Slack connect karo"))?;
         let mut s = self.session.lock().await;
         let d = s.draft.take().ok_or_else(|| anyhow!("nothing to send"))?;
-        let me = self.me.read().unwrap().clone();
+        let c = self.chat(d.chat).ok_or_else(|| anyhow!("{} disconnected", chat::title(d.chat)))?;
+        let me = c.auth.account().await.user_name;
         self.show(Phase::Thinking, "Bhej raha hoon…", Some(d.preview(&self.trackers())));
 
         let ticket = match &d.ticket {
@@ -688,22 +767,20 @@ impl Engine {
             }
         };
 
-        let mut text = match &d.recipient {
-            Some(u) => format!("<@{}> {}", u.id, d.message),
-            None => d.message.clone(),
-        };
+        let mut text = d.message.clone();
         if let Some(t) = &ticket {
-            text.push_str(&format!("\n<{}|{}>", t.url, t.key));
+            text.push('\n');
+            text.push_str(&c.link(&t.url, &t.key));
         }
         let target = match (&d.channel, &d.recipient) {
             (Some(c), _) => c.id.clone(),
             (None, Some(u)) => u.id.clone(),
             (None, None) => unreachable!("process() asks for a channel or a person"),
         };
-        let (slack_channel_id, slack_ts) = slack.post(&target, &text, None).await?;
+        let (chat_channel_id, chat_message_id) = c.post(&target, d.recipient.as_ref(), &text, None).await?;
         let client_id = format!("{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos());
         // Every message goes into the handoff record (R2, 30 days), tagged or not.
-        self.relay.post(pb::Post {
+        self.links[d.chat].relay.post(pb::Post {
             client_id,
             to: d.recipient.iter().map(|u| u.id.clone()).collect(),
             channel: d.channel.as_ref().map_or_else(|| "DM".into(), |c| c.name.clone()),
@@ -712,8 +789,8 @@ impl Engine {
             ticket_url: ticket.as_ref().map(|t| t.url.clone()).unwrap_or_default(),
             follow_up_ms: d.follow_up.map_or(0, |f| f.as_millis() as i64),
             escalate_to: d.escalate.as_ref().map(|u| u.id.clone()).unwrap_or_default(),
-            slack_channel_id,
-            slack_ts,
+            chat_channel_id,
+            chat_message_id,
         });
         *s = Session::default();
         drop(s);
@@ -736,13 +813,13 @@ impl Engine {
     }
 
     /// The owner's answer to a task, by button or voice.
-    async fn answer(self: &Arc<Self>, seq: u64, a: Answer, note: &str) {
+    async fn answer(self: &Arc<Self>, provider: &'static str, seq: u64, a: Answer, note: &str) {
         let (kind, said) = match a {
             Answer::Accept => (pb::AckKind::Accepted, "Accept kar diya"),
             Answer::Busy => (pb::AckKind::Busy, "Bata diya ki busy ho"),
             Answer::Done => (pb::AckKind::Done, "Done mark kar diya"),
         };
-        self.relay.ack(seq, kind, note);
+        self.links[provider].relay.ack(seq, kind, note);
         *self.last_incoming.lock().unwrap() = None;
         self.show(Phase::Sent, said, None);
         let me = self.clone();
@@ -767,8 +844,8 @@ impl Engine {
                     Ok(())
                 }
                 Cmd::Language(l) => me.set_language(l).await,
-                Cmd::Answer(seq, a) => {
-                    me.answer(seq, a, "").await;
+                Cmd::Answer(p, seq, a) => {
+                    me.answer(p, seq, a, "").await;
                     Ok(())
                 }
             };
@@ -795,14 +872,15 @@ impl Engine {
 
     /// Someone sent us a message, reminder or escalation through Nemo: show it, read it aloud,
     /// tell them it landed. Receipts tell us what happened to what we sent.
-    fn inbound(self: &Arc<Self>, ev: relay::Inbound) {
+    fn inbound(self: &Arc<Self>, provider: &'static str, ev: relay::Inbound) {
+        let link = &self.links[provider];
         match ev {
             relay::Inbound::Delivery(d) => {
-                self.relay.ack(d.seq, pb::AckKind::Delivered, "");
+                link.relay.ack(d.seq, pb::AckKind::Delivered, "");
                 let kind = pb::DeliveryKind::try_from(d.kind).unwrap_or(pb::DeliveryKind::Message);
                 let answerable = kind != pb::DeliveryKind::Escalation;
                 if answerable {
-                    *self.last_incoming.lock().unwrap() = Some((d.seq, Instant::now()));
+                    *self.last_incoming.lock().unwrap() = Some((provider, d.seq, Instant::now()));
                 }
                 let (label, line) = match kind {
                     pb::DeliveryKind::Reminder => ("Reminder", format!("Yaad dila raha hoon, {} ka kaam: {}", d.from_name, d.text)),
@@ -810,6 +888,7 @@ impl Engine {
                     pb::DeliveryKind::Message => ("", format!("{} ne kaha: {}", d.from_name, d.text)),
                 };
                 let inc = Incoming {
+                    provider,
                     seq: d.seq,
                     label: label.into(),
                     from: d.from_name.clone(),
@@ -825,11 +904,11 @@ impl Engine {
                 let (me, seq) = (self.clone(), d.seq);
                 std::thread::spawn(move || {
                     if std::process::Command::new("say").arg(&line).status().map_or(false, |s| s.success()) {
-                        me.relay.ack(seq, pb::AckKind::Heard, "");
+                        me.links[provider].relay.ack(seq, pb::AckKind::Heard, "");
                     }
                     // Leave the card up long enough to press Accept / Busy / Done.
                     std::thread::sleep(Duration::from_secs(if answerable { 12 } else { 3 }));
-                    let still = me.last_incoming.lock().unwrap().is_some_and(|(s, _)| s == seq) || !answerable;
+                    let still = me.last_incoming.lock().unwrap().is_some_and(|(_, s, _)| s == seq) || !answerable;
                     if still && me.session.try_lock().map_or(false, |s| s.idle()) {
                         me.show(Phase::Idle, "", None);
                     }
@@ -838,7 +917,7 @@ impl Engine {
             relay::Inbound::Receipt(r) => {
                 let me = self.clone();
                 self.rt.spawn(async move {
-                    if let Err(e) = me.receipt(r).await {
+                    if let Err(e) = me.receipt(provider, r).await {
                         eprintln!("[nemo] receipt: {e:#}");
                     }
                     me.refresh_handoffs();
@@ -847,12 +926,12 @@ impl Engine {
         }
     }
 
-    async fn receipt(self: &Arc<Self>, r: pb::Receipt) -> Result<()> {
-        let Some(slack) = self.slack() else { return Ok(()) };
+    async fn receipt(self: &Arc<Self>, provider: &'static str, r: pb::Receipt) -> Result<()> {
+        let Some(c) = self.chat(provider) else { return Ok(()) };
         let task = r.task.unwrap_or_default();
-        let by = if r.by_name.is_empty() { slack.name(&r.by) } else { r.by_name.clone() };
+        let by = if r.by_name.is_empty() { c.name(&r.by) } else { r.by_name.clone() };
         let note = if r.note.is_empty() { String::new() } else { format!(": {}", r.note) };
-        let thread = (!task.slack_ts.is_empty()).then_some(task.slack_ts.as_str());
+        let thread = (!task.chat_message_id.is_empty()).then_some(task.chat_message_id.as_str());
         let (line, speak) = match pb::AckKind::try_from(r.kind) {
             Ok(pb::AckKind::Delivered) => (format!("{by} tak pahunch gaya"), false),
             Ok(pb::AckKind::Heard) => (format!("{by} ne sun liya"), false),
@@ -860,16 +939,16 @@ impl Engine {
             Ok(pb::AckKind::Busy) => (format!("{by} abhi busy hai{note}"), true),
             Ok(pb::AckKind::Done) => (format!("{by}: kaam ho gaya{note}"), true),
             Ok(pb::AckKind::Reminded) => {
-                // The reminder also goes in the Slack thread, for owners who don't run Nemo.
+                // The reminder also goes in the chat thread, for owners who don't run Nemo.
                 if let Some(ts) = thread {
-                    slack.post(&task.slack_channel_id, &format!("<@{}> Reminder: {}", r.by, task.text), Some(ts)).await?;
+                    c.post(&task.chat_channel_id, Some(&c.user(&r.by)), &format!("Reminder: {}", task.text), Some(ts)).await?;
                 }
                 (format!("{by} ko yaad dilaya"), false)
             }
             Ok(pb::AckKind::Escalated) => {
                 if let Some(ts) = thread {
-                    let owners: Vec<String> = task.to.iter().map(|u| slack.name(u)).collect();
-                    slack.post(&task.slack_channel_id, &format!("<@{}> {} ne abhi tak jawab nahi diya: {}", r.by, owners.join(", "), task.text), Some(ts)).await?;
+                    let owners: Vec<String> = task.to.iter().map(|u| c.name(u)).collect();
+                    c.post(&task.chat_channel_id, Some(&c.user(&r.by)), &format!("{} ne abhi tak jawab nahi diya: {}", owners.join(", "), task.text), Some(ts)).await?;
                 }
                 (format!("{by} ko escalate kiya"), true)
             }
@@ -903,7 +982,7 @@ fn ago(now: i64, at: i64) -> String {
     }
 }
 
-fn handoff_row(t: &pb::Task, slack: &slack::Slack, now: i64) -> HandoffRow {
+fn handoff_row(t: &pb::Task, c: &Chat, now: i64) -> HandoffRow {
     let state = match pb::TaskState::try_from(t.state) {
         _ if t.escalated && t.state == pb::TaskState::Open as i32 => "Escalated",
         Ok(pb::TaskState::Accepted) => "Accepted",
@@ -912,7 +991,7 @@ fn handoff_row(t: &pb::Task, slack: &slack::Slack, now: i64) -> HandoffRow {
         _ if t.to.is_empty() => "Sent",
         _ => "Open",
     };
-    let to: Vec<String> = t.to.iter().map(|u| slack.name(u)).collect();
+    let to: Vec<String> = t.to.iter().map(|u| c.name(u)).collect();
     let history = t
         .history
         .iter()
@@ -935,7 +1014,7 @@ fn handoff_row(t: &pb::Task, slack: &slack::Slack, now: i64) -> HandoffRow {
     HandoffRow {
         seq: t.seq,
         text: t.text.clone(),
-        meta: format!("{} → {} · #{} · {}", t.from_name, if to.is_empty() { "channel".into() } else { to.join(", ") }, t.channel, ago(now, t.created_ms)),
+        meta: format!("{} · {} → {} · #{} · {}", chat::title(c.provider), t.from_name, if to.is_empty() { "channel".into() } else { to.join(", ") }, t.channel, ago(now, t.created_ms)),
         state: state.into(),
         ticket: Some((t.ticket_key.clone(), t.ticket_url.clone())).filter(|(k, _)| !k.is_empty()),
         history,
@@ -946,6 +1025,8 @@ fn handoff_row(t: &pb::Task, slack: &slack::Slack, now: i64) -> HandoffRow {
 fn say(text: &str) {
     let _ = std::process::Command::new("say").arg(text).spawn();
 }
+
+const NO_CHAT: &str = "Pehle Slack, Teams, Google Chat ya Discord connect karo";
 
 const TITLE_PROMPT: &str = "Write a short ticket title in English (at most 8 words) for this request. No quotes, no trailing period. Output only the title.";
 

@@ -1,62 +1,85 @@
 //! Connected accounts, kept only in the OS credential store (Keychain on macOS). Never sent to
-//! our servers for storage; the relay only sees a token in transit to verify who is connecting.
+//! our servers for storage; the relay only sees a token in transit to check who is connecting.
 //! Every call blocks (the store can prompt), so call these off the UI thread.
 
 use anyhow::Result;
 use rune::credentials::Credentials;
 use serde::{Deserialize, Serialize};
 
-const SLACK: &str = "app.nemo.desktop.slack";
+fn service(kind: &str) -> String {
+    format!("app.nemo.desktop.{kind}")
+}
 
-#[derive(Clone, Serialize, Deserialize)]
-pub struct SlackAccount {
+/// A chat platform account: Slack, Teams, Google Chat or Discord.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChatAccount {
+    pub provider: String,
     pub token: String,
+    pub refresh_token: String,
+    /// 0 = the token does not expire
+    pub expires_at_ms: i64,
     pub user_id: String,
     pub user_name: String,
     pub team_id: String,
     pub team_name: String,
 }
 
-impl SlackAccount {
+impl ChatAccount {
     pub fn label(&self) -> String {
         format!("{} · {}", self.user_name, self.team_name)
     }
 }
 
-pub fn load_slack() -> Result<Option<SlackAccount>> {
-    Ok(match Credentials::system().read(SLACK)? {
-        Some(c) => Some(serde_json::from_slice(c.secret())?),
+impl From<crate::pb::Account> for ChatAccount {
+    fn from(a: crate::pb::Account) -> Self {
+        Self {
+            provider: a.provider,
+            token: a.token,
+            refresh_token: a.refresh_token,
+            expires_at_ms: a.expires_at_ms,
+            user_id: a.user_id,
+            user_name: a.user_name,
+            team_id: a.team_id,
+            team_name: a.team_name,
+        }
+    }
+}
+
+pub fn load_chat(provider: &str) -> Result<Option<ChatAccount>> {
+    Ok(match Credentials::system().read(&service(provider))? {
+        Some(c) => {
+            let mut a: ChatAccount = serde_json::from_slice(c.secret())?;
+            a.provider = provider.into(); // entries saved before `provider` existed
+            Some(a)
+        }
         None => None,
     })
 }
 
-pub fn save_slack(a: &SlackAccount) -> Result<()> {
-    Credentials::system().write(SLACK, &format!("{}:{}", a.team_id, a.user_id), &serde_json::to_vec(a)?)?;
+pub fn save_chat(a: &ChatAccount) -> Result<()> {
+    Credentials::system().write(&service(&a.provider), &format!("{}:{}", a.team_id, a.user_id), &serde_json::to_vec(a)?)?;
     Ok(())
 }
 
-pub fn forget_slack() -> Result<()> {
-    Credentials::system().delete(SLACK)?;
+pub fn forget_chat(provider: &str) -> Result<()> {
+    Credentials::system().delete(&service(provider))?;
     Ok(())
-}
-
-fn tracker_service(kind: &str) -> String {
-    format!("app.nemo.desktop.{kind}")
 }
 
 pub fn load_tracker(kind: &str) -> Result<Option<crate::trackers::Creds>> {
-    Ok(match Credentials::system().read(&tracker_service(kind))? {
+    Ok(match Credentials::system().read(&service(kind))? {
         Some(c) => Some(serde_json::from_slice(c.secret())?),
         None => None,
     })
 }
 
 pub fn save_tracker(c: &crate::trackers::Creds) -> Result<()> {
-    Credentials::system().write(&tracker_service(c.kind()), c.kind(), &serde_json::to_vec(c)?)?;
+    Credentials::system().write(&service(c.kind()), c.kind(), &serde_json::to_vec(c)?)?;
     Ok(())
 }
 
 pub fn forget_tracker(kind: &str) -> Result<()> {
-    Credentials::system().delete(&tracker_service(kind))?;
+    Credentials::system().delete(&service(kind))?;
     Ok(())
 }

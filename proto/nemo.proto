@@ -10,13 +10,32 @@ service Relay {
   rpc Link(LinkRequest) returns (stream LinkEvent);
   // The handoff records the caller sent, owns or is the escalation contact for (last 30 days).
   rpc Tasks(TasksRequest) returns (TaskList);
+  // New access token for providers whose tokens expire (Google, Microsoft, Discord). The relay
+  // holds the client secret this needs; it does not keep either token.
+  rpc Refresh(RefreshRequest) returns (Account);
+  // Discord only lets bots post, so the relay posts with Nemo's bot on the user's behalf.
+  rpc DiscordDirectory(Auth) returns (Directory);
+  rpc DiscordPost(DiscordPostRequest) returns (DiscordPosted);
 }
 
-message TasksRequest { string slack_token = 1; }
+// Who is calling: a token from the provider they connected, and for Discord the server (guild).
+message Auth {
+  string provider = 1;  // slack | teams | gchat | discord
+  string token = 2;
+  string team = 3;      // discord guild id; ignored for the others
+}
+
+message TasksRequest { Auth auth = 1; }
+message RefreshRequest { string provider = 1; string refresh_token = 2; }
+
+message Named { string id = 1; string name = 2; string email = 3; }
+message Directory { repeated Named channels = 1; repeated Named users = 2; }
+message DiscordPostRequest { Auth auth = 1; string channel = 2; string text = 3; string reply_to = 4; }
+message DiscordPosted { string channel_id = 1; string message_id = 2; }
 message TaskList { repeated Task tasks = 1; }
 
 message LinkRequest {
-  string provider = 1;  // "slack"
+  string provider = 1;  // slack | teams | gchat | discord
   string state = 2;     // >= 32 random chars from the app; ties the browser callback to this call
 }
 
@@ -32,8 +51,10 @@ message Account {
   string token = 2;
   string user_id = 3;
   string user_name = 4;
-  string team_id = 5;
+  string team_id = 5;     // Slack team, Microsoft tenant, Google Workspace domain, Discord guild
   string team_name = 6;
+  string refresh_token = 7;
+  int64 expires_at_ms = 8;  // 0 = does not expire
 }
 
 message ClientFrame {
@@ -44,20 +65,20 @@ message ClientFrame {
   }
 }
 
-// The relay verifies the token with Slack once per connection; it is never stored.
-message Hello { string slack_token = 1; }
+// The relay verifies the token with the provider once per connection; it is never stored.
+message Hello { Auth auth = 1; }
 
 message Post {
   string client_id = 1;     // idempotency key from the sending device
-  repeated string to = 2;   // Slack user ids; to[0] owns the task
-  string channel = 3;       // the Slack channel it was also posted to
+  repeated string to = 2;   // user ids on the same platform; to[0] owns the task
+  string channel = 3;       // the channel it was also posted to
   string text = 4;
   string ticket_key = 5;    // "DEVOPS-12" when a tracker ticket was created or linked
   string ticket_url = 6;
   int64 follow_up_ms = 7;   // check for an acknowledgment after this long; 0 = no follow-up
-  string escalate_to = 8;   // Slack user id told when reminders go unanswered
-  string slack_channel_id = 9;
-  string slack_ts = 10;     // the Slack message, so reminders can go in its thread
+  string escalate_to = 8;   // user id told when reminders go unanswered
+  string chat_channel_id = 9;
+  string chat_message_id = 10;  // the posted message, so reminders can go in its thread
 }
 
 enum AckKind {
@@ -146,8 +167,8 @@ message Task {
   string ticket_url = 10;
   int64 follow_up_ms = 11;
   string escalate_to = 12;
-  string slack_channel_id = 13;
-  string slack_ts = 14;
+  string chat_channel_id = 13;
+  string chat_message_id = 14;
   TaskState state = 15;
   uint32 reminders = 16;
   bool escalated = 17;

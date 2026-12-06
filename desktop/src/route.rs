@@ -1,7 +1,7 @@
 //! Deterministic routing: who, where, which language, yes/no. Runs in microseconds and never
 //! invents a channel the speaker didn't say, which a small LLM does.
 
-use crate::slack::{Channel, User};
+use crate::chat::{Channel, User};
 use crate::trackers::Project;
 use std::time::Duration;
 
@@ -98,6 +98,15 @@ pub fn follow_up(text: &str) -> Option<Duration> {
 
 pub fn wants_ticket(text: &str) -> bool {
     has_phrase(&norm(text), &["ticket", "issue", "jira", "plane", "linear", "task bana", "task banao", "task create"])
+}
+
+/// "teams me", "discord pe", "google chat me": which chat platform the speaker named.
+pub fn platform(text: &str) -> Option<&'static str> {
+    let t = norm(text);
+    [("slack", "slack"), ("teams", "teams"), ("google chat", "gchat"), ("gchat", "gchat"), ("discord", "discord")]
+        .into_iter()
+        .find(|(w, _)| t.contains(&format!(" {w} ")))
+        .map(|(_, p)| p)
 }
 
 pub fn tracker_named(text: &str) -> Option<&'static str> {
@@ -222,6 +231,9 @@ mod tests {
         assert_eq!(ticket_key("devops 12 pe comment", &["DEVOPS"]), Some("DEVOPS-12".into()));
         assert_eq!(ticket_key("meeting 5 baje", &["DEVOPS"]), None);
         assert!(urgent("jaldi karo"));
+        assert_eq!(platform("teams me engineering channel me bhejo"), Some("teams"));
+        assert_eq!(platform("google chat pe bolo"), Some("gchat"));
+        assert_eq!(platform("Abhinav ko bolo"), None);
 
         assert_eq!(answer("haan kar dunga 5 baje tak"), Some(Answer::Accept));
         assert_eq!(answer("abhi busy hoon"), Some(Answer::Busy));

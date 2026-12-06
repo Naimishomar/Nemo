@@ -25,7 +25,7 @@ flowchart LR
     engine --> stt["stt.rs<br/>Stt"]
     engine --> llm["llm.rs<br/>Llm sidecar"]
     engine --> route["route.rs<br/>routing rules"]
-    engine --> slack["slack.rs<br/>Slack"]
+    engine --> chatm["chat.rs<br/>Slack, Teams,<br/>Google Chat, Discord"]
     engine --> trackers["trackers.rs<br/>Tracker, Creds"]
     engine --> relay["relay.rs<br/>Relay client"]
     engine --> accounts["accounts.rs<br/>keychain"]
@@ -42,7 +42,7 @@ flowchart LR
 | `stt.rs` | whisper-rs with `flash_attn(true)` and `audio_ctx = samples/16000*50+64`; Roman-Hinglish initial prompt |
 | `llm.rs` | Spawns `llama-server -ngl 99 -c 4096 --jinja`, waits for `/health`, calls `/v1/chat/completions` with `enable_thinking=false` and `cache_prompt` |
 | `route.rs` | Pure functions: `channel`, `user`, `split_escalation`, `follow_up`, `wants_ticket`, `tracker_named`, `project`, `ticket_key`, `urgent`, `direct`, `language`, `reply`, `answer` |
-| `slack.rs` | Paged `users.list` (with email) and `users.conversations`; `post(channel, text, thread_ts)` returns `(channel, ts)` |
+| `chat.rs` | `Chat` for Slack, Teams (Graph), Google Chat (+ People API for names) and Discord (via relay); `Auth` refreshes expiring tokens through the relay; `post(channel, mention, text, thread)` |
 | `trackers.rs` | `Creds::{Plane, Jira, Linear}`, `Tracker::{connect, user_by_email, create, comment}` |
 | `accounts.rs` | Keychain read, write and delete for Slack and each tracker (`rune::credentials`) |
 | `relay.rs` | gRPC session with backoff; resends unconfirmed posts; `link` (OAuth) and `tasks` RPCs |
@@ -209,7 +209,7 @@ uses one host for both.
 
 | Service | Account | Secret |
 |---|---|---|
-| `app.nemo.desktop.slack` | `team:user` | JSON `SlackAccount` (token, ids, names) |
+| `app.nemo.desktop.{slack,teams,gchat,discord}` | `team:user` | JSON `ChatAccount` (token, refresh token, expiry, ids, names) |
 | `app.nemo.desktop.{plane,jira,linear}` | kind | JSON `Creds` |
 
 ## 3. Protocol (`proto/nemo.proto`)
@@ -287,7 +287,7 @@ classDiagram
 |---|---|
 | `main.rs` | `Hub` (all logic), `Service` (gRPC), `verify` (Slack `auth.test`), `main` (env, TLS, ticker, routes) |
 | `store.rs` | `Store::{R2, Memory(test)}`: put, get, delete, list over presigned S3 requests (rusty-s3); key builders |
-| `oauth.rs` | `SlackOAuth`: pending states, authorize URL, code exchange, `/oauth/slack/callback` page |
+| `oauth.rs` | `OAuth`: per-provider authorize URL, code exchange and refresh, `identify` (token to `{provider}:{team}` identity), Discord bot directory and posting, `/oauth/{provider}/callback` page |
 
 ### 4.2 Hub state
 

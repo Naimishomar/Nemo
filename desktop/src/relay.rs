@@ -1,7 +1,10 @@
 //! Long-lived gRPC stream to nemo-relay: posts go out, deliveries and receipts come in.
 //! Reconnects with backoff; unconfirmed posts are resent (the relay dedupes by client_id).
 
-use crate::pb::{client_frame, link_event, relay_client::RelayClient, server_frame, Account, Ack, AckKind, ClientFrame, Delivery, Hello, LinkRequest, Post, Receipt, Task, TasksRequest};
+use crate::pb::{
+    client_frame, link_event, relay_client::RelayClient, server_frame, Account, Ack, AckKind, Auth, ClientFrame, Delivery, Directory, DiscordPostRequest,
+    Hello, LinkRequest, Post, Receipt, RefreshRequest, Task, TasksRequest,
+};
 use anyhow::Result;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -38,19 +41,19 @@ impl Relay {
         }
     }
 
-    /// Stays connected while `token` holds an account; reconnects when it changes or drops.
-    pub async fn run(&self, url: String, mut token: watch::Receiver<Option<String>>, on: impl Fn(Inbound) + Send + Sync) {
+    /// Stays connected while `auth` holds an account; reconnects when it changes or drops.
+    pub async fn run(&self, url: String, mut auth: watch::Receiver<Option<Auth>>, on: impl Fn(Inbound) + Send + Sync) {
         let mut backoff = Duration::from_millis(250);
         loop {
-            let Some(t) = token.borrow_and_update().clone() else {
-                if token.changed().await.is_err() {
+            let Some(a) = auth.borrow_and_update().clone() else {
+                if auth.changed().await.is_err() {
                     return;
                 }
                 continue;
             };
             let r = tokio::select! {
-                r = self.session(&url, &t, &on) => r,
-                _ = token.changed() => Ok(()),
+                r = self.session(&url, a, &on) => r,
+                _ = auth.changed() => Ok(()),
             };
             match r {
                 Ok(()) => backoff = Duration::from_millis(250),
@@ -62,10 +65,10 @@ impl Relay {
         }
     }
 
-    async fn session(&self, url: &str, token: &str, on: &impl Fn(Inbound)) -> Result<()> {
+    async fn session(&self, url: &str, auth: Auth, on: &impl Fn(Inbound)) -> Result<()> {
         let mut client = client(url).await?;
         let (tx, rx) = mpsc::channel(256);
-        tx.send(cf(client_frame::Kind::Hello(Hello { slack_token: token.to_string() }))).await?;
+        tx.send(cf(client_frame::Kind::Hello(Hello { auth: Some(auth) }))).await?;
         for p in self.pending.lock().unwrap().iter() {
             tx.try_send(cf(client_frame::Kind::Post(p.clone())))?;
         }
@@ -95,7 +98,7 @@ async fn client(url: &str) -> Result<RelayClient<tonic::transport::Channel>> {
     Ok(RelayClient::new(ep.connect().await?))
 }
 
-/// "Connect Slack": asks the relay for the sign-in URL, hands it to `open`, then waits for the
+/// "Connect": asks the relay for the sign-in URL, hands it to `open`, then waits for the
 /// user to approve in the browser and returns the account.
 pub async fn link(url: &str, provider: &str, state: &str, open: impl FnOnce(String)) -> Result<Account> {
     let mut events = client(url).await?.link(LinkRequest { provider: provider.into(), state: state.into() }).await?.into_inner();
@@ -115,6 +118,20 @@ pub async fn link(url: &str, provider: &str, state: &str, open: impl FnOnce(Stri
 }
 
 /// The handoff records this user sent, owns or is the escalation contact for.
-pub async fn tasks(url: &str, token: &str) -> Result<Vec<Task>> {
-    Ok(client(url).await?.tasks(TasksRequest { slack_token: token.into() }).await?.into_inner().tasks)
+pub async fn tasks(url: &str, auth: Auth) -> Result<Vec<Task>> {
+    Ok(client(url).await?.tasks(TasksRequest { auth: Some(auth) }).await?.into_inner().tasks)
+}
+
+pub async fn refresh(url: &str, provider: &str, refresh_token: &str) -> Result<Account> {
+    Ok(client(url).await?.refresh(RefreshRequest { provider: provider.into(), refresh_token: refresh_token.into() }).await?.into_inner())
+}
+
+pub async fn discord_directory(url: &str, auth: Auth) -> Result<Directory> {
+    Ok(client(url).await?.discord_directory(auth).await?.into_inner())
+}
+
+pub async fn discord_post(url: &str, auth: Auth, channel: &str, text: &str, reply_to: &str) -> Result<(String, String)> {
+    let req = DiscordPostRequest { auth: Some(auth), channel: channel.into(), text: text.into(), reply_to: reply_to.into() };
+    let r = client(url).await?.discord_post(req).await?.into_inner();
+    Ok((r.channel_id, r.message_id))
 }

@@ -8,7 +8,7 @@ nobody knows who owns a task, and follow-ups depend on someone remembering to ch
 Nemo makes a handoff one spoken sentence, and then makes sure it lands:
 
 - **Speak, don't type.** Hold a hotkey, talk in English, Hinglish, Hindi or Urdu.
-- **Right place, right person.** Posted in the right Slack channel (or DM), the right person tagged,
+- **Right place, right person.** Posted in the right Slack, Teams, Google Chat or Discord channel (or a Slack DM), the right person tagged,
   a ticket created or updated in Plane, Jira or Linear.
 - **Ownership.** The recipient answers Accept, Busy or Done, by button or voice.
 - **Follow-up without chasing.** Reminders when no answer comes, then escalation.
@@ -36,13 +36,14 @@ Nemo makes a handoff one spoken sentence, and then makes sure it lands:
 ```mermaid
 flowchart LR
     U(["Requester"]) -- "hold hotkey + speak" --> D1["Nemo desktop<br/>(requester's laptop)"]
-    D1 -- "chat.postMessage" --> SL[("Slack")]
+    D1 -- "post as the user" --> SL[("Slack / Teams /<br/>Google Chat")]
     D1 -- "create / comment" --> TR[("Plane / Jira / Linear")]
     D1 <-- "gRPC stream (TLS)" --> R["Nemo relay"]
     R <-- "gRPC stream (TLS)" --> D2["Nemo desktop<br/>(owner's laptop)"]
     D2 -- "card + voice" --> O(["Owner"])
     R -- "records, offline inbox" --> R2[("Cloudflare R2")]
-    R -- "OAuth code exchange,<br/>token check" --> SL
+    R -- "OAuth code exchange,<br/>token check, refresh" --> SL
+    R -- "post as Nemo bot" --> DC[("Discord")]
     D1 -. "model download (once)" .-> HF[("Hugging Face")]
 ```
 
@@ -79,7 +80,7 @@ flowchart TB
 | Whisper STT on device | Speech to text, ~300 ms with flash attention and a clip-sized audio context | Voice never leaves the laptop; no per-minute cost |
 | Deterministic router | Finds channel, person, escalation contact, language, follow-up time, ticket project or key | Microseconds, and it never invents a channel the way a small LLM does |
 | Local LLM (llama.cpp) | Pulls the message out of the instruction, translates it, writes ticket titles | Free and private; a separate process because whisper.cpp and llama.cpp both link ggml |
-| Slack client | Directory, posting, thread replies | Runs as the user, so messages come from the user |
+| Chat clients (Slack, Teams, Google Chat, Discord) | Directory, posting with mentions, thread replies | Slack, Teams and Google Chat post as the user; Discord only allows bots, so the relay posts with Nemo's bot |
 | Tracker clients | Create tickets, comment on existing ones, map assignees by email | Talks to the tracker directly with the user's API key |
 | Keychain | Stores account tokens and API keys | Nothing secret on our servers |
 | Relay | Live delivery, records, follow-ups, Slack OAuth exchange | The one piece that must be online when laptops are not |
@@ -211,7 +212,9 @@ sequenceDiagram
 ## 6. Security
 
 - **TLS everywhere off-loopback.** The relay refuses to start on a public address without a certificate.
-- **Identity:** on every connection the relay checks the Slack token with `auth.test`. It uses the
+- **Identity:** on every connection the relay checks the user's token with the provider (Slack
+  `auth.test`, Graph `/me`, Google userinfo, Discord `/users/@me` plus server membership). Records are
+  keyed `{provider}:{team}` so ids from different platforms never mix. It uses the
   token for that call and does not keep it.
 - **Authorization:** only a task's owners can Accept, Busy or Done. The escalation contact can
   only acknowledge receipt. Handoff lists show only tasks the user sent, owns or escalates.
@@ -252,7 +255,7 @@ flowchart LR
 ## 9. Roadmap
 
 1. Bundle `llama-server`; Windows and Linux builds (TTS, RAM detection).
-2. Google Chat, Microsoft Teams, Discord, WhatsApp Business.
+2. WhatsApp Business; DMs on Teams, Google Chat and Discord.
 3. Team directory ("the DevOps team" resolves to the on-call person) and team escalation rules.
 4. Close or transition the ticket when the owner marks a task Done.
 5. Clarifying questions for urgency and affected service.

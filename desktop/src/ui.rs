@@ -3,7 +3,7 @@
 
 use crate::models::{self, Kind, Model, Settings};
 use crate::route::Answer;
-use crate::trackers;
+use crate::{chat, trackers};
 use rune::{Color, Cx, El, TextEdit, TextStyle, col, el, row, text, text_input};
 use std::collections::HashMap;
 
@@ -36,6 +36,8 @@ pub struct Preview {
 
 #[derive(Clone, Debug)]
 pub struct Incoming {
+    /// which chat platform's relay link it came through
+    pub provider: &'static str,
     pub seq: u64,
     /// "", "Reminder" or "Escalation"
     pub label: String,
@@ -52,7 +54,7 @@ pub enum Cmd {
     Send,
     Cancel,
     Language(&'static str),
-    Answer(u64, Answer),
+    Answer(&'static str, u64, Answer),
 }
 
 /// One handoff record in the window's list.
@@ -78,9 +80,10 @@ pub struct Ui {
 /// Settings window state.
 pub struct AppState {
     pub ram_gb: u32,
-    /// "Riya · Acme" when Slack is connected
-    pub slack: Option<String>,
-    pub connecting: bool,
+    /// provider -> "riya · Acme" for each connected chat platform
+    pub chats: HashMap<&'static str, String>,
+    /// the platform whose browser sign-in is in progress
+    pub connecting: Option<&'static str>,
     /// tracker kind -> "workspace · 4 projects" when connected
     pub trackers: HashMap<&'static str, String>,
     /// the tracker whose Connect form is open
@@ -172,11 +175,11 @@ fn card<S: 'static>(p: &Preview) -> El {
 }
 
 fn incoming_card<S: 'static>(i: &Incoming) -> El {
-    let seq = i.seq;
+    let (seq, provider) = (i.seq, i.provider);
     let answer = |label: &'static str, a: Answer, dark: bool| {
         row().key(format!("answer-{label}")).role("button").label(label).hit().h(28.0).px(12.0).radius(8.0).items_center()
             .fill(if dark { ink() } else { soft() })
-            .on_press(move |_: &mut S| crate::dispatch(Cmd::Answer(seq, a)))
+            .on_press(move |_: &mut S| crate::dispatch(Cmd::Answer(provider, seq, a)))
             .child(text(label).font(t(12.0, 600.0)).color(if dark { Color::WHITE } else { ink() }))
     };
     let answers = i.answerable.then(|| row().key("answers").pt(8.0).gap(6.0)
@@ -295,14 +298,20 @@ fn accounts(s: &AppState) -> El {
             .fill(if dark { ink() } else { soft() })
             .child(text(label.to_string()).font(t(12.5, 600.0)).color(if dark { Color::WHITE } else { ink() }))
     };
-    let slack = match (&s.slack, s.connecting) {
-        (_, true) => account_row("Slack", "Finish signing in in your browser…".into(), text("Waiting…").font(t(12.0, 500.0)).color(ink3()), "slack"),
-        (Some(who), _) => account_row("Slack", format!("Connected as {who}"),
-            btn("Disconnect", false).key("slack-disconnect").on_press(|_: &mut AppState| crate::with_engine(|e| e.disconnect_slack())), "slack"),
-        (None, _) => account_row("Slack", "Send to channels, tag people".into(),
-            btn("Connect", true).key("slack-connect").on_press(|_: &mut AppState| crate::with_engine(|e| e.connect_slack())), "slack"),
-    };
-    let soon = |name: &str, key: &str| account_row(name, "Coming soon".into(), chip("Soon".into(), soft(), ink3()), key);
+    let chat_rows = chat::PROVIDERS.map(|p| {
+        let name = chat::title(p);
+        match (s.chats.get(p), s.connecting == Some(p)) {
+            (_, true) => account_row(name, "Finish signing in in your browser…".into(), text("Waiting…").font(t(12.0, 500.0)).color(ink3()), p),
+            (Some(who), _) => account_row(name, format!("Connected as {who}"),
+                btn("Disconnect", false).key(format!("{p}-disconnect")).on_press(move |_: &mut AppState| crate::with_engine(|e| e.disconnect_chat(p))), p),
+            (None, _) => account_row(name, "Send to channels, tag people".into(),
+                btn("Connect", true).key(format!("{p}-connect")).on_press(move |s: &mut AppState| {
+                    if s.connecting.is_none() {
+                        crate::with_engine(|e| e.connect_chat(p));
+                    }
+                }), p),
+        }
+    });
     let tracker_rows = trackers::KINDS.map(|kind| {
         let name = trackers::title(kind);
         let r = match (s.trackers.get(kind), s.form == Some(kind)) {
@@ -320,11 +329,8 @@ fn accounts(s: &AppState) -> El {
         .child(col().gap(2.0).pb(2.0)
             .child(text("Accounts").font(t(13.0, 650.0)).color(ink()))
             .child(text("Sign-in stays on this laptop's keychain. We never store it.").font(t(12.0, 400.0)).color(ink2())))
-        .child(slack)
+        .children(chat_rows)
         .children(tracker_rows)
-        .child(soon("Google Chat", "gchat"))
-        .child(soon("Microsoft Teams", "teams"))
-        .child(soon("Discord", "discord"))
 }
 
 fn tracker_form(s: &AppState, kind: &'static str) -> El {
@@ -437,7 +443,8 @@ fn sample_preview(lang: &str, msg: &str) -> Preview {
 
 pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("connected", |s| {
-        s.slack = Some("riya · Acme".into());
+        s.chats.insert("slack", "riya · Acme".into());
+        s.chats.insert("teams", "Riya Sen · Acme Corp".into());
         s.status = "Ready in 3.2s · hold alt+space and speak".into();
         s.ready = true;
     }),
@@ -450,14 +457,15 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("overlay-preview", |s| s.demo = Some(Ui { phase: Phase::Asking, text: "Bhej doon?".into(), preview: Some(sample_preview("en", "Did you finish the task I gave you?")), ..Ui::default() })),
     ("overlay-urdu", |s| s.demo = Some(Ui { phase: Phase::Asking, text: "Bhej doon?".into(), preview: Some(sample_preview("ur", "تم نے میرا کام کیا؟")), ..Ui::default() })),
     ("overlay-sent", |s| s.demo = Some(Ui { phase: Phase::Sent, text: "Sent to #acme-team".into(), ..Ui::default() })),
-    ("overlay-incoming", |s| s.demo = Some(Ui { phase: Phase::Incoming, incoming: Some(Incoming { seq: 1, label: String::new(), from: "Riya".into(), channel: "acme-team".into(), text: "Did you finish the task I gave you?".into(), ticket: None, answerable: true }), ..Ui::default() })),
-    ("overlay-reminder", |s| s.demo = Some(Ui { phase: Phase::Incoming, incoming: Some(Incoming { seq: 2, label: "Reminder".into(), from: "Riya".into(), channel: "devops".into(), text: "Staging deploy kar do.".into(), ticket: Some("DEVOPS-12".into()), answerable: true }), ..Ui::default() })),
+    ("overlay-incoming", |s| s.demo = Some(Ui { phase: Phase::Incoming, incoming: Some(Incoming { provider: "slack", seq: 1, label: String::new(), from: "Riya".into(), channel: "acme-team".into(), text: "Did you finish the task I gave you?".into(), ticket: None, answerable: true }), ..Ui::default() })),
+    ("overlay-reminder", |s| s.demo = Some(Ui { phase: Phase::Incoming, incoming: Some(Incoming { provider: "slack", seq: 2, label: "Reminder".into(), from: "Riya".into(), channel: "devops".into(), text: "Staging deploy kar do.".into(), ticket: Some("DEVOPS-12".into()), answerable: true }), ..Ui::default() })),
     ("overlay-ticket", |s| s.demo = Some(Ui { phase: Phase::Asking, text: "Bhej doon?".into(), preview: Some(Preview {
         channel: "devops".into(), recipient: Some("Aman Gupta".into()), message: "Staging deploy kar do.".into(), language: "hinglish".into(),
         ticket: Some("New Jira ticket in DEVOPS".into()), follow_up: Some("Check in 2h · then Rahul Verma".into()),
     }), ..Ui::default() })),
     ("handoffs", |s| {
-        s.slack = Some("riya · Acme".into());
+        s.chats.insert("slack", "riya · Acme".into());
+        s.chats.insert("teams", "Riya Sen · Acme Corp".into());
         s.trackers.insert("jira", "acme.atlassian.net · 6 projects".into());
         s.status = "Ready in 3.2s · hold alt+space and speak".into();
         s.ready = true;
@@ -474,7 +482,8 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
         s.expanded = Some(3);
     }),
     ("connect-jira", |s| {
-        s.slack = Some("riya · Acme".into());
+        s.chats.insert("slack", "riya · Acme".into());
+        s.chats.insert("teams", "Riya Sen · Acme Corp".into());
         s.form = Some("jira");
         s.form_edits[0] = TextEdit::new("acme.atlassian.net");
         s.form_error = Some("Jira rejected these details: Jira 401 Unauthorized".into());

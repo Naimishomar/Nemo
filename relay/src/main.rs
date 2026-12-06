@@ -12,8 +12,9 @@ pub mod pb {
 
 use anyhow::{bail, Context, Result};
 use pb::{
-    client_frame, link_event, server_frame, AckKind, ClientFrame, Delivery, DeliveryKind, Entry, LinkEvent, LinkRequest, Pending, Posted,
-    Receipt, ServerFrame, Task, TaskList, TaskState, TasksRequest, Welcome,
+    client_frame, link_event, server_frame, AckKind, Account, Auth, ClientFrame, Delivery, DeliveryKind, Directory, DiscordPostRequest,
+    DiscordPosted, Entry, LinkEvent, LinkRequest, Named, Pending, Posted, Receipt, RefreshRequest, ServerFrame, Task, TaskList, TaskState,
+    TasksRequest, Welcome,
 };
 use prost::Message;
 use std::collections::{HashMap, HashSet};
@@ -35,9 +36,12 @@ const DEDUPE: Duration = Duration::from_secs(600);
 
 #[derive(Clone, Debug)]
 pub struct Identity {
+    /// "{provider}:{team}", so ids from different platforms never mix
     pub team: String,
     pub user: String,
     pub name: String,
+    pub team_raw: String,
+    pub team_name: String,
 }
 
 impl Identity {
@@ -232,8 +236,8 @@ impl Hub {
             ticket_url: p.ticket_url,
             follow_up_ms: p.follow_up_ms,
             escalate_to: p.escalate_to,
-            slack_channel_id: p.slack_channel_id,
-            slack_ts: p.slack_ts,
+            chat_channel_id: p.chat_channel_id,
+            chat_message_id: p.chat_message_id,
             state: TaskState::Open as i32,
             next_check_ms: if p.follow_up_ms > 0 { now + p.follow_up_ms } else { 0 },
             history: vec![Entry { at_ms: now, kind: AckKind::AckUnspecified as i32, by_name: from.name.clone(), note: String::new() }],
@@ -351,20 +355,16 @@ impl Hub {
     }
 }
 
-/// Verifies a Slack token. The token is used for this one call and not kept.
-async fn verify(http: &reqwest::Client, token: &str) -> Result<Identity> {
-    let r: serde_json::Value = http.post("https://slack.com/api/auth.test").bearer_auth(token).send().await?.json().await?;
-    if r["ok"].as_bool() != Some(true) {
-        bail!("slack auth: {}", r["error"].as_str().unwrap_or("invalid token"));
-    }
-    let s = |k: &str| r[k].as_str().unwrap_or_default().to_string();
-    Ok(Identity { team: s("team_id"), user: s("user_id"), name: s("user") })
-}
-
 struct Service {
     hub: Arc<Hub>,
-    http: reqwest::Client,
-    slack_oauth: Arc<oauth::SlackOAuth>,
+    oauth: Arc<oauth::OAuth>,
+}
+
+impl Service {
+    async fn who(&self, a: Option<Auth>) -> Result<Identity, Status> {
+        let a = a.ok_or_else(|| Status::unauthenticated("auth required"))?;
+        self.oauth.identify(&a.provider, &a.token, &a.team).await.map_err(|e| Status::unauthenticated(e.to_string()))
+    }
 }
 
 #[tonic::async_trait]
@@ -374,12 +374,9 @@ impl pb::relay_server::Relay for Service {
 
     async fn link(&self, req: Request<LinkRequest>) -> Result<Response<Self::LinkStream>, Status> {
         let r = req.into_inner();
-        if r.provider != "slack" {
-            return Err(Status::unimplemented(format!("{} is not supported yet", r.provider)));
-        }
-        let (url, answer) = self.slack_oauth.begin(&r.state).map_err(|e| Status::invalid_argument(e.to_string()))?;
+        let (url, answer) = self.oauth.begin(&r.provider, &r.state).map_err(|e| Status::invalid_argument(e.to_string()))?;
         let (tx, rx) = mpsc::channel(2);
-        let (oauth, state) = (self.slack_oauth.clone(), r.state);
+        let (oauth, state) = (self.oauth.clone(), r.state);
         tokio::spawn(async move {
             let _ = tx.send(Ok(LinkEvent { kind: Some(link_event::Kind::AuthorizeUrl(url)) })).await;
             let out = match tokio::time::timeout(oauth::TTL, answer).await {
@@ -394,8 +391,30 @@ impl pb::relay_server::Relay for Service {
     }
 
     async fn tasks(&self, req: Request<TasksRequest>) -> Result<Response<TaskList>, Status> {
-        let id = verify(&self.http, &req.into_inner().slack_token).await.map_err(|e| Status::unauthenticated(e.to_string()))?;
+        let id = self.who(req.into_inner().auth).await?;
         Ok(Response::new(TaskList { tasks: self.hub.list(&id).await }))
+    }
+
+    async fn refresh(&self, req: Request<RefreshRequest>) -> Result<Response<Account>, Status> {
+        let r = req.into_inner();
+        self.oauth.refresh(&r.provider, &r.refresh_token).await.map(Response::new).map_err(|e| Status::unauthenticated(e.to_string()))
+    }
+
+    async fn discord_directory(&self, req: Request<Auth>) -> Result<Response<Directory>, Status> {
+        let auth = req.into_inner();
+        let guild = auth.team.clone();
+        self.who(Some(auth)).await?;
+        let (channels, users) = self.oauth.discord_directory(&guild).await.map_err(|e| Status::internal(e.to_string()))?;
+        let named = |v: Vec<(String, String)>| v.into_iter().map(|(id, name)| Named { id, name, email: String::new() }).collect();
+        Ok(Response::new(Directory { channels: named(channels), users: named(users) }))
+    }
+
+    async fn discord_post(&self, req: Request<DiscordPostRequest>) -> Result<Response<DiscordPosted>, Status> {
+        let r = req.into_inner();
+        let guild = r.auth.as_ref().map(|a| a.team.clone()).unwrap_or_default();
+        let id = self.who(r.auth).await?;
+        let (channel_id, message_id) = self.oauth.discord_post(&guild, &id.name, &r.channel, &r.text, &r.reply_to).await.map_err(|e| Status::internal(e.to_string()))?;
+        Ok(Response::new(DiscordPosted { channel_id, message_id }))
     }
 
     async fn session(&self, req: Request<Streaming<ClientFrame>>) -> Result<Response<Self::SessionStream>, Status> {
@@ -403,8 +422,7 @@ impl pb::relay_server::Relay for Service {
         let Some(Ok(ClientFrame { kind: Some(client_frame::Kind::Hello(h)) })) = inbound.next().await else {
             return Err(Status::invalid_argument("first frame must be Hello"));
         };
-        let id = verify(&self.http, &h.slack_token).await.map_err(|e| Status::unauthenticated(e.to_string()))?;
-        drop(h);
+        let id = self.who(h.auth).await?;
         let (tx, rx) = mpsc::channel(256);
         self.hub.attach(&id, tx.clone()).await.map_err(|e| Status::internal(e.to_string()))?;
 
@@ -433,12 +451,43 @@ fn env(k: &str) -> Result<String> {
     std::env::var(k).ok().filter(|v| !v.trim().is_empty()).with_context(|| format!("missing env {k} (see .env.example)"))
 }
 
+/// Each provider is on when all of its variables are set, off when none are; half-set fails.
+fn providers() -> Result<oauth::OAuth> {
+    let groups: [(&'static str, &[&str]); 4] = [
+        ("slack", &["SLACK_CLIENT_ID", "SLACK_CLIENT_SECRET"]),
+        ("teams", &["MS_CLIENT_ID", "MS_CLIENT_SECRET"]),
+        ("gchat", &["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"]),
+        ("discord", &["DISCORD_CLIENT_ID", "DISCORD_CLIENT_SECRET", "DISCORD_BOT_TOKEN"]),
+    ];
+    let mut apps = HashMap::new();
+    let mut bot = None;
+    for (provider, keys) in groups {
+        let vals: Vec<Option<String>> = keys.iter().map(|k| env(k).ok()).collect();
+        if vals.iter().all(Option::is_none) {
+            continue;
+        }
+        if let Some(i) = vals.iter().position(Option::is_none) {
+            bail!("{provider} is half set up: missing env {}", keys[i]);
+        }
+        let v: Vec<String> = vals.into_iter().flatten().collect();
+        if provider == "discord" {
+            bot = Some(v[2].clone());
+        }
+        apps.insert(provider, oauth::App { client_id: v[0].clone(), client_secret: v[1].clone() });
+    }
+    if apps.is_empty() {
+        bail!("set up at least one of Slack, Teams, Google Chat or Discord (see .env.example)");
+    }
+    Ok(oauth::OAuth::new(apps, bot, &env("NEMO_PUBLIC_URL")?))
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let _ = dotenvy::dotenv();
     let addr: std::net::SocketAddr = env("NEMO_RELAY_ADDR")?.parse()?;
     let store = Store::r2(&env("R2_ACCOUNT_ID")?, &env("R2_BUCKET")?, &env("R2_ACCESS_KEY_ID")?, &env("R2_SECRET_ACCESS_KEY")?)?;
-    let slack_oauth = Arc::new(oauth::SlackOAuth::new(env("SLACK_CLIENT_ID")?, env("SLACK_CLIENT_SECRET")?, &env("NEMO_PUBLIC_URL")?));
+    let oauth = Arc::new(providers()?);
+    eprintln!("[relay] providers: {}", oauth.enabled().join(", "));
 
     // HTTP/1.1 too, so the browser's OAuth redirect works behind proxies and tunnels (ngrok)
     // that speak HTTP/1.1 to the upstream; gRPC still uses HTTP/2.
@@ -475,9 +524,9 @@ async fn main() -> Result<()> {
         }
     });
 
-    let svc = Service { hub, http: reqwest::Client::new(), slack_oauth: slack_oauth.clone() };
+    let svc = Service { hub, oauth: oauth.clone() };
     // gRPC for the app plus one plain HTTPS route for the browser's OAuth redirect, on one port.
-    let web = axum::Router::new().route("/oauth/slack/callback", axum::routing::get(oauth::callback)).with_state(slack_oauth);
+    let web = axum::Router::new().route("/oauth/{provider}/callback", axum::routing::get(oauth::callback)).with_state(oauth);
     let routes = tonic::service::Routes::from(web).add_service(pb::relay_server::RelayServer::new(svc));
     eprintln!("[relay] listening on {addr}");
     server
@@ -492,7 +541,7 @@ mod tests {
     use super::*;
 
     fn who(u: &str) -> Identity {
-        Identity { team: "T1".into(), user: u.into(), name: u.into() }
+        Identity { team: "slack:T1".into(), user: u.into(), name: u.into(), team_raw: "T1".into(), team_name: String::new() }
     }
 
     fn keys(hub: &Hub, prefix: &str) -> Vec<String> {
@@ -512,16 +561,21 @@ mod tests {
 
     #[test]
     fn oauth_state_is_single_use_and_strict() {
-        let o = oauth::SlackOAuth::new("cid".into(), "secret".into(), "https://relay.example.com/");
-        assert!(o.begin("short").is_err());
+        let app = |id: &str| oauth::App { client_id: id.into(), client_secret: "secret".into() };
+        let o = oauth::OAuth::new(HashMap::from([("slack", app("cid")), ("discord", app("dcid"))]), Some("bot".into()), "https://relay.example.com/");
+        assert_eq!(o.enabled(), vec!["slack", "discord"]);
+        assert!(o.begin("slack", "short").is_err());
+        assert!(o.begin("teams", &"b".repeat(40)).is_err(), "provider not set up");
         let state = "a".repeat(40);
-        let (url, _rx) = o.begin(&state).unwrap();
+        let (url, _rx) = o.begin("slack", &state).unwrap();
         assert!(url.starts_with("https://slack.com/oauth/v2/authorize?client_id=cid&user_scope=chat%3Awrite"));
         assert!(url.contains("redirect_uri=https%3A%2F%2Frelay.example.com%2Foauth%2Fslack%2Fcallback"));
         assert!(!url.contains("secret"), "client secret never goes to the browser");
-        assert!(o.begin(&state).is_err(), "a state can't be reused while pending");
+        assert!(o.begin("slack", &state).is_err(), "a state can't be reused while pending");
         o.forget(&state);
-        assert!(o.begin(&state).is_ok());
+        assert!(o.begin("slack", &state).is_ok());
+        let (url, _rx) = o.begin("discord", &"c".repeat(40)).unwrap();
+        assert!(url.contains("scope=identify+bot") && url.contains("permissions=68608") && url.contains("%2Foauth%2Fdiscord%2Fcallback"));
     }
 
     #[tokio::test]
@@ -594,7 +648,7 @@ mod tests {
         hub.tick(t0 + 3 * hour).await.unwrap();
         let server_frame::Kind::Receipt(r) = next(&mut vrx).await else { panic!() };
         assert_eq!(r.kind, AckKind::Escalated as i32);
-        assert_eq!(keys(&hub, "inbox/T1/UR/").len(), 1);
+        assert_eq!(keys(&hub, "inbox/slack:T1/UR/").len(), 1);
         let (rtx, mut rrx) = mpsc::channel(8);
         hub.attach(&rahul, rtx).await.unwrap();
         next(&mut rrx).await;
@@ -619,8 +673,8 @@ mod tests {
     async fn retention_deletes_after_30_days_and_survives_restart() {
         let store = Store::Memory(Default::default());
         let old = now_ns() - store::RETENTION.as_nanos() as u64 - 1;
-        store.put(&store::task_key("T1", old), Task { seq: old, team: "T1".into(), ..Default::default() }.encode_to_vec()).await.unwrap();
-        store.put(&store::inbox_key("T1", "UA", old, old, true), vec![]).await.unwrap();
+        store.put(&store::task_key("slack:T1", old), Task { seq: old, team: "slack:T1".into(), ..Default::default() }.encode_to_vec()).await.unwrap();
+        store.put(&store::inbox_key("slack:T1", "UA", old, old, true), vec![]).await.unwrap();
         let hub = Hub::new(store);
         hub.post(&who("UV"), post("fresh", 0, "")).await.unwrap();
         assert_eq!(hub.sweep().await.unwrap(), 2);

@@ -3,13 +3,13 @@
 
 mod accounts;
 mod audio;
+mod chat;
 mod config;
 mod engine;
 mod llm;
 mod models;
 mod relay;
 mod route;
-mod slack;
 mod stt;
 mod trackers;
 mod ui;
@@ -39,8 +39,8 @@ pub fn dispatch(cmd: Cmd) {
 fn init() -> AppState {
     AppState {
         ram_gb: models::ram_gb(),
-        slack: None,
-        connecting: false,
+        chats: Default::default(),
+        connecting: None,
         trackers: Default::default(),
         form: None,
         form_edits: vec![Default::default(), Default::default(), Default::default()],
