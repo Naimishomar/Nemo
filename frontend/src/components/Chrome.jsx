@@ -72,7 +72,7 @@ export function Nav() {
           <Brand />
           <ul className="mx-auto flex items-center gap-1 rounded-full bg-cream/[.05] p-1 text-[14px] text-cream/65 max-lg:hidden">
             {LINKS.map(([t, h]) => (
-              <li key={t}><a href={h} className={`block rounded-full px-3.5 py-1.5 transition-colors hover:text-cream ${here === h ? 'bg-white text-[#151515] shadow-[var(--pop)]' : ''}`}>{t}</a></li>
+              <li key={t}><a href={h} className={`block rounded-full px-3.5 py-1.5 transition-colors hover:text-cream ${here === h ? 'bg-white text-[#151515] shadow-[var(--pop)] in-data-[theme=light]:bg-[#151515] in-data-[theme=light]:text-white' : ''}`}>{t}</a></li>
             ))}
           </ul>
           <div className="ml-auto flex items-center gap-2 lg:ml-0">
