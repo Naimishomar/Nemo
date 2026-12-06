@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Download Nemo for Mac</title>
+<meta name="description" content="Download Nemo for macOS on Apple Silicon. Voice-first handoffs for Slack, Teams, Google Chat and Discord.">
+<meta name="theme-color" content="#0d0d0d">
+<link rel="icon" href="assets/nemo-icon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="nav" id="nav"><div class="wrap">
+  <a class="brand" href="index.html"><img src="assets/nemo-icon.svg" alt="">nemo</a>
+  <ul>
+    <li><a href="index.html#how">How it works</a></li>
+    <li><a href="index.html#features">Features</a></li>
+    <li><a href="privacy.html">Privacy</a></li>
+    <li><a href="index.html#faq">FAQ</a></li>
+  </ul>
+  <div class="right"><a class="btn ghost sm" href="https://github.com/Naimishomar/Nemo">GitHub</a></div>
+</div></header>
+
+<main class="page"><div class="wrap">
+  <span class="eyebrow"><i></i>Beta</span>
+  <h1>Download Nemo.</h1>
+  <p class="lead">Free during beta. Your voice never leaves your Mac.</p>
+  <p class="lead" id="platform" style="color:var(--coral2);margin-top:12px"></p>
+
+  <div class="dl">
+    <div class="dlc">
+      <h3>Nemo for Mac</h3>
+      <p style="margin-top:8px">macOS on Apple Silicon (M1 or newer).</p>
+      <div class="plat"><span>Apple Silicon</span><span>About 3 GB for models</span><span>8 GB RAM minimum</span></div>
+      <a class="btn primary" href="https://github.com/Naimishomar/Nemo/releases/latest">Download for Mac</a>
+      <p style="margin-top:14px;font-size:13.5px;color:var(--cream3)">Builds are published on GitHub Releases.</p>
+    </div>
+    <div class="dlc">
+      <h3>Windows and Linux</h3>
+      <p style="margin-top:8px">Not yet. They're on the roadmap, after the Mac app.</p>
+      <a class="btn ghost" href="https://github.com/Naimishomar/Nemo">Watch the repo for news</a>
+    </div>
+  </div>
+
+  <div class="dl">
+    <div class="dlc">
+      <h3>Get started in two minutes</h3>
+      <ol>
+        <li>Open Nemo. The settings window opens; close it any time and Nemo keeps running in the background.</li>
+        <li>Pick a voice model and an AI model. Nemo recommends the right pair for your RAM and downloads them.</li>
+        <li>Connect Slack, Microsoft Teams, Google Chat or Discord. Sign-in opens in your browser and is saved to your Keychain.</li>
+        <li>Optionally connect Jira, Linear or Plane with an API key.</li>
+        <li>Hold <b>⌥ Space</b> anywhere and say who should do what.</li>
+      </ol>
+    </div>
+    <div class="dlc">
+      <h3>Build from source</h3>
+      <p style="margin-top:8px">Nemo is open source. You need Rust and Homebrew.</p>
+<pre>brew install llama.cpp protobuf
+git clone https://github.com/Naimishomar/Nemo
+cd Nemo/desktop
+cp .env.example .env   # set the relay URL
+cargo run --release</pre>
+      <p style="margin-top:14px;font-size:13.5px;color:var(--cream3)">Running your own relay? See <a href="https://github.com/Naimishomar/Nemo#readme" style="color:var(--coral2)">the README</a>.</p>
+    </div>
+  </div>
+
+  <h2 class="serif" style="font-size:clamp(34px,4vw,52px);margin-top:100px">Which models should I pick?</h2>
+  <table class="table">
+    <tr><th>Your Mac</th><th>Voice model</th><th>AI model</th><th>Download</th></tr>
+    <tr><td>8 GB RAM</td><td>Whisper Large v3 Turbo</td><td>Qwen3 4B</td><td>about 3.1 GB</td></tr>
+    <tr><td>16 GB RAM or more</td><td>Whisper Large v3 Turbo</td><td>Qwen3 8B</td><td>about 5.6 GB</td></tr>
+    <tr><td>Low on disk</td><td>Whisper Small</td><td>Qwen3 1.7B</td><td>about 2 GB</td></tr>
+  </table>
+</div></main>
+
+<footer><div class="wrap">
+  <div class="fgrid">
+    <div><a class="brand" href="index.html"><img src="assets/nemo-icon.svg" alt="">nemo</a><p class="blurb">Voice-first handoffs for teams. Say it once; it lands, and it gets done.</p></div>
+    <div><h4>Product</h4><ul><li><a href="download.html">Download</a></li><li><a href="index.html#how">How it works</a></li><li><a href="index.html#features">Features</a></li><li><a href="index.html#works">Integrations</a></li></ul></div>
+    <div><h4>Resources</h4><ul><li><a href="https://github.com/Naimishomar/Nemo">GitHub</a></li><li><a href="https://github.com/Naimishomar/Nemo/blob/main/docs/HLD.md">Architecture</a></li><li><a href="https://github.com/Naimishomar/Nemo/releases">Releases</a></li><li><a href="index.html#faq">FAQ</a></li></ul></div>
+    <div><h4>Trust</h4><ul><li><a href="privacy.html">Privacy</a></li><li><a href="privacy.html#stored">What we store</a></li><li><a href="https://github.com/Naimishomar/Nemo/issues">Report an issue</a></li></ul></div>
+  </div>
+  <div class="legal" style="margin-top:56px"><span>© <span class="yr">2026</span> Nemo</span><span>Made for teams who'd rather say it.</span></div>
+</div></footer>
+<script src="site.js"></script>
+</body>
+</html>

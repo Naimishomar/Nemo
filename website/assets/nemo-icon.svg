@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs><filter id="grain"><feTurbulence type="fractalNoise" baseFrequency=".9" numOctaves="2" stitchTiles="stitch"/><feColorMatrix values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .045 0"/></filter></defs>
+  <rect width="512" height="512" rx="116" fill="#0D0D0D"/>
+  <rect width="512" height="512" rx="116" filter="url(#grain)"/>
+  <rect x=".75" y=".75" width="510.5" height="510.5" rx="115.25" fill="none" stroke="#fff" stroke-opacity=".06" stroke-width="1.5"/>
+  <g transform="scale(1.0)"><rect x="76.0" y="198.0" width="36" height="116" rx="18.0" fill="#FF6B3D"/><rect x="130.0" y="150.0" width="36" height="212" rx="18.0" fill="#F3ECE2"/><rect x="184.0" y="128.0" width="36" height="256" rx="18.0" fill="#FF6B3D"/><rect x="238.0" y="142.0" width="36" height="228" rx="18.0" fill="#FF6B3D"/><rect x="292.0" y="170.0" width="36" height="172" rx="18.0" fill="#FF6B3D"/><rect x="346.0" y="206.0" width="36" height="100" rx="18.0" fill="#FF6B3D"/><rect x="400.0" y="176.0" width="36" height="160" rx="18.0" fill="#FF6B3D"/><circle cx="148.0" cy="194.0" r="8.5" fill="#0D0D0D"/></g>
+</svg>

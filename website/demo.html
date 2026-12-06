@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nemo demo</title>
+<link rel="icon" href="assets/nemo-icon.svg">
+<style>
+  /* Tokens copied from desktop/src/ui.rs so the demo is the app, not a likeness of it. */
+  :root{
+    --ink:#16181d; --ink2:#5b616e; --ink3:#9aa0ab;
+    --accent:#ff6a3d; --accent-soft:#fff0ea; --accent-ink:#c94a1f;
+    --pill:#121316; --pill-idle:#2a2c31; --ok:#1f9d63;
+    --soft:#f3f4f6; --line:#e6e7eb; --bar:#e4e6ea; --bar2:#eef0f2;
+    --ease:cubic-bezier(.2,.8,.2,1); --snappy:cubic-bezier(.3,1.25,.4,1);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;background:transparent;font-family:-apple-system,BlinkMacSystemFont,"Inter","Segoe UI",sans-serif;color:var(--ink);-webkit-font-smoothing:antialiased}
+  body{overflow:hidden}
+  #fit{width:100vw;height:100vh;display:grid;place-items:center}
+  .stage{position:relative;width:1100px;height:640px;overflow:hidden;border-radius:22px;transform-origin:center;flex:none;
+    background:radial-gradient(120% 90% at 85% 0%,#2a1d17 0%,#151312 45%,#0d0d0d 100%)}
+  .stage::after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px rgba(255,255,255,.06);pointer-events:none;z-index:20}
+
+  /* filler */
+  .b{height:8px;border-radius:4px;background:var(--bar)}
+  .b.l{background:var(--bar2)}
+
+  /* the chat app the team already uses (left, bleeding off the bottom) */
+  .win{position:absolute;left:36px;top:34px;width:650px;height:660px;background:#fff;border-radius:14px;overflow:hidden;
+    box-shadow:0 0 0 1px rgba(0,0,0,.25),0 30px 80px -20px rgba(0,0,0,.6)}
+  .tb{height:40px;display:flex;align-items:center;gap:8px;padding:0 14px;background:#f7f7f8;border-bottom:1px solid var(--line)}
+  .tb i{width:12px;height:12px;border-radius:50%}
+  .tb i:nth-child(1){background:#ff5f57}.tb i:nth-child(2){background:#febc2e}.tb i:nth-child(3){background:#28c840}
+  .body{display:flex;height:calc(100% - 40px)}
+  .side{width:196px;background:#f7f7f8;border-right:1px solid var(--line);padding:16px 12px;display:flex;flex-direction:column;gap:4px}
+  .ws{display:flex;align-items:center;gap:9px;padding:0 6px 14px}
+  .ws .wl{width:26px;height:26px;border-radius:7px;background:#e7e2dc;display:grid;place-items:center;font-size:12px;font-weight:700;color:#7b6f63}
+  .ws b{font-size:13.5px;font-weight:650}
+  .sec{font-size:11px;font-weight:600;color:var(--ink3);padding:10px 8px 4px;letter-spacing:.02em}
+  .ch{height:28px;display:flex;align-items:center;gap:8px;padding:0 8px;border-radius:7px;font-size:13px;color:var(--ink2)}
+  .ch .h{color:var(--ink3);font-weight:500}
+  .ch.on{background:#fff;color:var(--ink);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.06)}
+  .ch .b{flex:1;max-width:96px}
+  .main{flex:1;display:flex;flex-direction:column;min-width:0}
+  .hd{height:54px;display:flex;align-items:center;gap:10px;padding:0 20px;border-bottom:1px solid var(--line)}
+  .hd b{font-size:15px;font-weight:650}
+  .hd small{font-size:12px;color:var(--ink3);margin-left:4px}
+  .hd .people{margin-left:auto;display:flex}
+  .hd .people i{width:22px;height:22px;border-radius:50%;border:2px solid #fff;margin-left:-6px}
+  .msgs{flex:1;padding:18px 20px;display:flex;flex-direction:column;gap:18px;overflow:hidden}
+  .m{display:flex;gap:11px}
+  .av{width:32px;height:32px;border-radius:9px;flex:none;display:grid;place-items:center;font-size:13px;font-weight:600;color:#fff}
+  .m .c{flex:1;display:flex;flex-direction:column;gap:7px;padding-top:3px;min-width:0}
+  .m .n{font-size:13px;font-weight:650}
+  .m .n span{color:var(--ink3);font-weight:400;margin-left:7px;font-size:12px}
+  .m .txt{font-size:14px;line-height:1.45}
+  .mention{background:#fff0ea;color:var(--accent-ink);font-weight:600;border-radius:4px;padding:0 3px}
+  .via{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--ink3)}
+  .via svg{width:11px;height:11px}
+  .state{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 9px;border-radius:12px;background:#e8f6ef;color:var(--ok);font-size:12px;font-weight:600;
+    opacity:0;transform:translateY(4px);transition:opacity .4s var(--ease),transform .5s var(--ease);width:max-content}
+  .state.on{opacity:1;transform:none}
+  .state i{width:6px;height:6px;border-radius:50%;background:var(--ok)}
+  #newMsg{display:grid;grid-template-rows:0fr;opacity:0;transition:grid-template-rows .55s var(--ease),opacity .45s var(--ease)}
+  #newMsg > .m{overflow:hidden;min-height:0}
+  #newMsg.on{grid-template-rows:1fr;opacity:1}
+  #newMsg .c{background:#fff8f5;border-radius:10px;margin:-8px -10px;padding:9px 10px}
+  .composer{margin:0 20px 20px;height:44px;border:1px solid var(--line);border-radius:10px;display:flex;align-items:center;padding:0 14px}
+  .composer .b{width:40%}
+
+  /* step rail (right) */
+  .rail{position:absolute;right:34px;bottom:34px;width:236px;display:flex;flex-direction:column;gap:4px}
+  .step{display:flex;align-items:center;gap:12px;height:38px;padding:0 12px;border-radius:12px;color:rgba(243,236,226,.42);font-size:13.5px;font-weight:500;transition:background .35s,color .35s}
+  .step .k{width:22px;height:22px;border-radius:7px;border:1px solid rgba(243,236,226,.18);display:grid;place-items:center;font-size:11px;font-weight:600;transition:all .35s}
+  .step.on{background:rgba(255,255,255,.06);color:#f3ece2}
+  .step.on .k{background:var(--accent);border-color:var(--accent);color:#fff}
+  .step.done .k{border-color:rgba(255,107,61,.5);color:#ff9a76}
+
+  /* receiver */
+  .who{position:absolute;right:34px;top:30px;width:370px;font-size:11px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:rgba(243,236,226,.5);
+    opacity:0;transition:opacity .4s}
+  .who.on{opacity:1}
+  .incoming{position:absolute;right:34px;top:54px;width:370px;padding:14px;border-radius:16px;background:rgba(255,255,255,.94);
+    box-shadow:0 0 0 1px rgba(20,22,28,.08),0 20px 50px rgba(0,0,0,.45);display:flex;flex-direction:column;gap:4px;
+    transform:translateX(420px);transition:transform .6s var(--ease)}
+  .incoming.on{transform:none}
+  .incoming .top{display:flex;align-items:center;gap:7px;font-size:11px;color:var(--ink3)}
+  .incoming .top img{width:16px;height:16px;border-radius:5px}
+  .incoming b{font-size:13px;font-weight:600}
+  .incoming p{font-size:13px;line-height:1.4}
+  .speak{display:flex;align-items:center;gap:8px;padding-top:5px;font-size:11.5px;color:var(--ink2)}
+  .answers{display:flex;gap:6px;padding-top:8px}
+  .abtn{height:28px;padding:0 12px;border-radius:8px;background:var(--soft);font-size:12px;font-weight:600;display:flex;align-items:center;transition:transform .12s,background .3s}
+  .abtn.dark{background:var(--ink);color:#fff}
+  .abtn.press{transform:scale(.95)}
+  .abtn.ok{background:var(--ok)}
+
+  /* overlay: pill + card, bottom centre, exactly the app's geometry */
+  .overlay{position:absolute;left:0;right:0;bottom:24px;display:flex;flex-direction:column;align-items:center;gap:12px;pointer-events:none;z-index:10}
+  .pill{height:44px;border-radius:22px;background:var(--pill);color:#fff;display:flex;align-items:center;gap:12px;padding:0 18px 0 14px;max-width:620px;
+    box-shadow:0 10px 30px rgba(0,0,0,.45);transition:all .45s var(--snappy);white-space:nowrap;overflow:hidden;outline:1.5px solid transparent;outline-offset:-1.5px}
+  .pill.idle{width:64px;height:12px;padding:0;border-radius:6px;background:var(--pill-idle);box-shadow:none}
+  .pill.idle > *{opacity:0;width:0}
+  .pill.ask{outline-color:var(--accent)}
+  .wave{display:flex;align-items:center;gap:2.5px;height:20px;flex:none}
+  .wave i{width:3px;border-radius:1.5px;background:#fff}
+  .pill.ask .wave i{background:var(--accent)}
+  .pill.listen .wave i{animation:wv .9s ease-in-out infinite}
+  .wave i:nth-child(1){height:5px}.wave i:nth-child(2){height:12px;animation-delay:-.2s!important}.wave i:nth-child(3){height:18px;animation-delay:-.45s!important}
+  .wave i:nth-child(4){height:10px;animation-delay:-.3s!important}.wave i:nth-child(5){height:16px;animation-delay:-.6s!important}
+  .wave i:nth-child(6){height:7px;animation-delay:-.15s!important}.wave i:nth-child(7){height:13px;animation-delay:-.5s!important}
+  @keyframes wv{0%,100%{transform:scaleY(.35)}50%{transform:scaleY(1)}}
+  .spin{width:14px;height:14px;border-radius:50%;border:2px solid rgba(255,255,255,.35);border-top-color:#fff;animation:sp .8s linear infinite;flex:none;display:none}
+  .pill.think .spin{display:block}.pill.think .wave{display:none}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  .check{width:18px;height:18px;border-radius:50%;background:var(--ok);display:none;place-items:center;flex:none}
+  .pill.sent .check{display:grid}.pill.sent .wave{display:none}
+  .ptext{font-size:14px;font-weight:500;overflow:hidden;text-overflow:ellipsis;transition:opacity .2s}
+  .pill.ask .ptext{color:var(--accent)}
+
+  .card{width:430px;padding:16px 18px 14px;border-radius:14px;background:#fff;display:flex;flex-direction:column;gap:12px;
+    box-shadow:0 0 0 1px rgba(20,22,28,.08),0 24px 60px rgba(0,0,0,.45)}
+  .options{width:380px;padding:6px;border-radius:14px;background:#fff;display:flex;flex-direction:column;gap:2px;
+    box-shadow:0 0 0 1px rgba(20,22,28,.08),0 24px 60px rgba(0,0,0,.45)}
+  .pop{display:none;opacity:0;transform:translateY(10px) scale(.98);transition:opacity .35s var(--ease),transform .45s var(--ease)}
+  .pop.mount{display:flex}
+  .pop.on{opacity:1;transform:none}
+  .opt{height:36px;padding:0 10px;border-radius:9px;display:flex;align-items:center;gap:10px;font-size:13.5px;font-weight:500;transition:background .25s}
+  .opt .num{width:20px;height:20px;border-radius:6px;background:var(--soft);display:grid;place-items:center;font-size:11px;font-weight:600;color:var(--ink2);transition:all .25s}
+  .opt small{color:var(--ink3);font-weight:400;margin-left:-4px}
+  .opt.pick{background:var(--accent-soft)}
+  .opt.pick .num{background:var(--accent);color:#fff}
+  .to{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink2)}
+  .chip{display:inline-flex;align-items:center;height:24px;padding:0 10px;border-radius:12px;background:var(--soft);color:var(--ink);font-weight:500;font-size:12px}
+  .chip.tag{background:var(--accent-soft);color:var(--accent-ink)}
+  .meta{display:flex;gap:14px;font-size:12px;font-weight:500;color:var(--ink2)}
+  .meta span::before{content:attr(data-i);color:var(--accent-ink);margin-right:5px;font-size:11px}
+  .msg{font-size:16px;line-height:1.4}
+  .row{display:flex;align-items:center;justify-content:space-between}
+  .seg{display:flex;background:var(--soft);border-radius:8px;padding:2px;gap:2px}
+  .seg span{font-size:11.5px;padding:4px 9px;border-radius:6px;color:var(--ink2)}
+  .seg span.sel{background:#fff;color:var(--ink);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.08)}
+  .send{height:30px;padding:0 13px;border-radius:8px;background:var(--ink);color:#fff;font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:7px;transition:background .3s,transform .12s}
+  .send .kb{padding:0 5px;border-radius:5px;background:rgba(255,255,255,.16);font-size:11px;font-weight:500}
+  .send.ok{background:var(--ok)}
+  .send.press{transform:scale(.96)}
+
+  /* hotkey */
+  .hot{position:absolute;left:50%;bottom:84px;transform:translate(-50%,6px);opacity:0;transition:all .35s var(--ease);display:flex;align-items:center;gap:8px;
+    font-size:12.5px;color:rgba(243,236,226,.75);z-index:11}
+  .hot.on{opacity:1;transform:translate(-50%,0)}
+  .key{height:30px;padding:0 10px;border-radius:7px;background:#26272b;border:1px solid #3a3b40;box-shadow:0 2px 0 #3a3b40;display:grid;place-items:center;font-size:12px;font-weight:600;color:#f3ece2;transition:transform .12s,box-shadow .12s}
+  .key.down{transform:translateY(2px);box-shadow:0 0 0 #3a3b40}
+
+  /* compact: a phone column gets the overlay story alone, at its own size */
+  .stage.compact{width:380px;height:640px}
+  .compact .win,.compact .rail{display:none}
+  .compact .who{left:16px;right:16px;width:auto;top:22px}
+  .compact .incoming{left:12px;right:12px;width:auto;top:46px}
+  .compact .card{width:356px}.compact .options{width:340px}
+  .compact .pill{max-width:350px}
+  .compact .seg span{padding:4px 6px}
+
+  .instant,.instant *{transition:none!important}
+  @media (prefers-reduced-motion:reduce){*{animation:none!important}}
+</style>
+</head>
+<body>
+<div id="fit"><div class="stage" id="stage">
+
+  <div class="win" aria-hidden="true">
+    <div class="tb"><i></i><i></i><i></i></div>
+    <div class="body">
+      <div class="side">
+        <div class="ws"><span class="wl">A</span><b>Acme</b></div>
+        <div class="sec">Channels</div>
+        <div class="ch"><span class="h">#</span>acme-team</div>
+        <div class="ch on"><span class="h">#</span>devops</div>
+        <div class="ch"><span class="h">#</span>release</div>
+        <div class="ch"><span class="h">#</span><span class="b l"></span></div>
+        <div class="ch"><span class="h">#</span><span class="b l" style="max-width:70px"></span></div>
+        <div class="sec">Direct messages</div>
+        <div class="ch"><span class="av" style="width:18px;height:18px;border-radius:5px;background:#c9b2a0"></span><span class="b l"></span></div>
+        <div class="ch"><span class="av" style="width:18px;height:18px;border-radius:5px;background:#9fb6c9"></span><span class="b l" style="max-width:80px"></span></div>
+        <div class="ch"><span class="av" style="width:18px;height:18px;border-radius:5px;background:#adc4a3"></span><span class="b l" style="max-width:60px"></span></div>
+      </div>
+      <div class="main">
+        <div class="hd"><b># devops</b><small>9 members</small>
+          <div class="people"><i style="background:#c9b2a0"></i><i style="background:#9fb6c9"></i><i style="background:#adc4a3"></i></div></div>
+        <div class="msgs">
+          <div class="m"><div class="av" style="background:#9fb6c9"></div><div class="c"><div class="b" style="width:22%"></div><div class="b l" style="width:78%"></div><div class="b l" style="width:46%"></div></div></div>
+          <div class="m"><div class="av" style="background:#adc4a3"></div><div class="c"><div class="b" style="width:18%"></div><div class="b l" style="width:64%"></div></div></div>
+          <div class="m"><div class="av" style="background:#c9b2a0"></div><div class="c"><div class="b" style="width:26%"></div><div class="b l" style="width:86%"></div><div class="b l" style="width:58%"></div></div></div>
+          <div id="newMsg"><div class="m"><div class="av" style="background:#ff6a3d">R</div><div class="c">
+            <div class="n">Riya<span>now</span></div>
+            <div class="txt"><span class="mention">@Abhinav Sharma</span> Staging deploy kar do.</div>
+            <div class="via"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="4" y="1" width="4" height="6.5" rx="2"/><path d="M2.5 6a3.5 3.5 0 0 0 7 0M6 9.5V11"/></svg>Sent by voice with Nemo · check in 2h</div>
+            <div class="state" id="state"><i></i>Accepted by Abhinav · “5 baje tak”</div>
+          </div></div></div>
+        </div>
+        <div class="composer"><div class="b l"></div></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="rail" id="rail">
+    <div class="step"><span class="k">1</span><span>Hold <b>⌥ Space</b>, speak</span></div>
+    <div class="step"><span class="k">2</span>Nemo asks, never guesses</div>
+    <div class="step"><span class="k">3</span>Preview, then send</div>
+    <div class="step"><span class="k">4</span>Lands, tagged</div>
+    <div class="step"><span class="k">5</span>Owner answers</div>
+  </div>
+
+  <div class="who" id="who">On Abhinav's laptop</div>
+  <div class="incoming" id="incoming">
+    <div class="top"><img src="assets/nemo-icon.svg" alt="">Nemo</div>
+    <b>Riya · #devops</b>
+    <p>Staging deploy kar do.</p>
+    <div class="speak"><div class="wave" style="height:14px"><i style="background:var(--accent);height:4px"></i><i style="background:var(--accent);height:10px"></i><i style="background:var(--accent);height:14px"></i><i style="background:var(--accent);height:8px"></i><i style="background:var(--accent);height:12px"></i></div>Reading it aloud</div>
+    <div class="answers"><span class="abtn dark" id="accept">Accept</span><span class="abtn">Busy</span><span class="abtn">Done</span></div>
+  </div>
+
+  <div class="hot" id="hot"><span class="key" id="key">⌥ Space</span>Hold to talk</div>
+
+  <div class="overlay">
+    <div class="options pop" id="options"></div>
+    <div class="card pop" id="card">
+      <div class="to">To <span class="chip">#devops</span><span class="chip tag">@Abhinav Sharma</span></div>
+      <div class="meta"><span data-i="◷">Check in 2h</span></div>
+      <div class="msg">Staging deploy kar do.</div>
+      <div class="row">
+        <div class="seg"><span>English</span><span class="sel">Hinglish</span><span>हिंदी</span><span>اردو</span></div>
+        <div class="send" id="send"><span id="sendTxt">Send</span><span class="kb" id="sendKb">⏎</span></div>
+      </div>
+    </div>
+    <div class="pill idle" id="pill">
+      <div class="wave"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <div class="spin"></div>
+      <div class="check"><svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="#fff" stroke-width="2"><path d="M2.5 6.2 5 8.5l4.5-5"/></svg></div>
+      <div class="ptext" id="ptext"></div>
+    </div>
+  </div>
+
+</div></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const stage = $('stage'), pill = $('pill'), ptext = $('ptext');
+let instant = false;
+const sleep = ms => instant ? Promise.resolve() : new Promise(r => setTimeout(r, ms));
+
+function fit(){
+  const compact = innerWidth < 640;
+  stage.classList.toggle('compact', compact);
+  const w = compact ? 380 : 1100, h = 640;
+  stage.style.transform = `scale(${Math.min(innerWidth / w, innerHeight / h)})`;
+}
+addEventListener('resize', fit); fit();
+
+function state(s){ pill.className = 'pill ' + s; }
+function step(n){ [...$('rail').children].forEach((el, i) => { el.classList.toggle('on', i === n); el.classList.toggle('done', i < n); }); }
+async function say(text){ // the pill's words change by fading through, never a hard swap
+  if (instant) { ptext.textContent = text; return; }
+  ptext.style.opacity = 0; await sleep(180); ptext.textContent = text; ptext.style.opacity = 1;
+}
+async function speak(text, cps = 28){ // words arrive as they are heard
+  if (instant) { ptext.textContent = text; return; }
+  ptext.textContent = '';
+  for (const w of text.split(' ')) { ptext.textContent += (ptext.textContent ? ' ' : '') + w; await sleep(1000 * (w.length + 1) / cps); }
+}
+async function show(el, on){
+  if (on) { el.classList.add('mount'); if (!instant) await sleep(20); el.classList.add('on'); }
+  else { el.classList.remove('on'); if (!instant) await sleep(350); el.classList.remove('mount'); }
+}
+function options(list){
+  $('options').innerHTML = list.map((o, i) => `<div class="opt"><span class="num">${i + 1}</span>${o[0]}${o[1] ? `<small>· ${o[1]}</small>` : ''}</div>`).join('');
+}
+function pick(i){ $('options').children[i].classList.add('pick'); }
+
+const beats = [
+  async () => { // reset: everything back to the resting pill
+    state('idle'); ptext.textContent = ''; step(-1);
+    for (const id of ['options','card']) { $(id).classList.remove('on','mount'); }
+    ['hot','who','incoming','newMsg','state'].forEach(id => $(id).classList.remove('on'));
+    $('send').classList.remove('ok'); $('sendTxt').textContent = 'Send'; $('sendKb').style.display = '';
+    $('accept').classList.remove('ok'); $('accept').textContent = 'Accept';
+    await sleep(800);
+  },
+  async () => { // 1 hold the hotkey and speak
+    step(0);
+    $('hot').classList.add('on'); $('key').classList.add('down');
+    await sleep(300);
+    state('listen');
+    await speak('Abhinav ko bolo staging deploy kar de, 2 ghante me check karna');
+    await sleep(350);
+    $('key').classList.remove('down'); $('hot').classList.remove('on');
+  },
+  async () => { // 2 two Abhinavs: it asks which one
+    step(1);
+    state('ask'); await say('2 Abhinav hain, kaun sa?');
+    options([['Abhinav Sharma', 'abhinav.s@acme.co'], ['Abhinav Gupta', 'abhinav.g@acme.co']]);
+    await show($('options'), true);
+    await sleep(1300);
+    state('listen'); await speak('Sharma');
+    pick(0);
+    await sleep(700);
+  },
+  async () => { // 2b no group said: his groups, listed
+    state('ask'); await say('Abhinav ko kis group me tag karun? Ya DM?');
+    if (!instant) { $('options').classList.remove('on'); await sleep(220); }
+    options([['#devops'], ['#acme-team'], ['#release'], ['DM']]);
+    $('options').classList.add('on');
+    await sleep(1500);
+    state('listen'); await speak('Pehla');
+    pick(0);
+    await sleep(650);
+  },
+  async () => { // 3 preview
+    step(2);
+    state('think'); await say('');
+    await show($('options'), false);
+    await sleep(250);
+    await show($('card'), true);
+    state('ask'); await say('Bhej doon?');
+    await sleep(1400);
+    state('listen'); await speak('Haan');
+    await sleep(300);
+    $('send').classList.add('press'); await sleep(140); $('send').classList.remove('press');
+  },
+  async () => { // 4 sent: it lands in #devops with the tag
+    step(3);
+    $('send').classList.add('ok'); $('sendTxt').textContent = 'Sent'; $('sendKb').style.display = 'none';
+    state('sent'); await say('Sent to #devops');
+    await sleep(500);
+    await show($('card'), false);
+    $('newMsg').classList.add('on');
+    await sleep(1200);
+  },
+  async () => { // 5 the owner hears it and accepts
+    step(4);
+    state('idle');
+    $('who').classList.add('on'); $('incoming').classList.add('on');
+    await sleep(2200);
+    $('accept').classList.add('press'); await sleep(140); $('accept').classList.remove('press');
+    $('accept').classList.add('ok'); $('accept').textContent = 'Accepted';
+    await sleep(500);
+    $('state').classList.add('on');
+    await sleep(2600);
+  },
+  async () => { // the card is dismissed, the thread settles: the cause of the reset
+    $('incoming').classList.remove('on'); $('who').classList.remove('on');
+    await sleep(900);
+    $('newMsg').classList.remove('on');
+    await sleep(700);
+  },
+];
+
+const POSTER = 6; // the accepted handoff: the whole story on one frame
+const q = new URLSearchParams(location.search);
+(async () => {
+  const still = q.has('beat') ? +q.get('beat') : (matchMedia('(prefers-reduced-motion: reduce)').matches ? POSTER : null);
+  if (still !== null) {
+    instant = true; stage.classList.add('instant');
+    for (let i = 0; i <= still; i++) await beats[i]();
+    return;
+  }
+  for (;;) for (const b of beats) await b();
+})();
+</script>
+</body>
+</html>

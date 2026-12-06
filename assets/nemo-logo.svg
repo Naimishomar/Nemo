@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1487 520" width="1487" height="520">
+  <defs><filter id="grain"><feTurbulence type="fractalNoise" baseFrequency=".9" numOctaves="2" stitchTiles="stitch"/><feColorMatrix values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .045 0"/></filter></defs>
+  <rect width="1487" height="520" fill="#0D0D0D"/>
+  <rect width="1487" height="520" filter="url(#grain)"/>
+  <g><g transform="scale(1.0)"><rect x="130.0" y="202.0" width="36" height="116" rx="18.0" fill="#FF6B3D"/><rect x="184.0" y="154.0" width="36" height="212" rx="18.0" fill="#F3ECE2"/><rect x="238.0" y="132.0" width="36" height="256" rx="18.0" fill="#FF6B3D"/><rect x="292.0" y="146.0" width="36" height="228" rx="18.0" fill="#FF6B3D"/><rect x="346.0" y="174.0" width="36" height="172" rx="18.0" fill="#FF6B3D"/><rect x="400.0" y="210.0" width="36" height="100" rx="18.0" fill="#FF6B3D"/><rect x="454.0" y="180.0" width="36" height="160" rx="18.0" fill="#FF6B3D"/><circle cx="202.0" cy="198.0" r="8.5" fill="#0D0D0D"/></g></g>
+  <path d="M600 198 V322 M600 260.0 A62.0 62.0 0 0 1 724.0 260.0 V322 M788.0 260.0 H912.0 A62.0 62.0 0 1 0 896.1 301.5 M976.0 198 V322 M976.0 248.84 A50.839999999999996 50.839999999999996 0 0 1 1077.68 248.84 V322 M1077.68 248.84 A50.839999999999996 50.839999999999996 0 0 1 1179.36 248.84 V322 M1243.36 260.0 A62.0 62.0 0 1 0 1367.36 260.0 A62.0 62.0 0 1 0 1243.36 260.0" fill="none" stroke="#F3ECE2" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

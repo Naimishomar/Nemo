@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nemo · Say it once. It lands.</title>
+<meta name="description" content="Hold a key and speak. Nemo posts it in the right channel, tags the right person, opens the ticket and follows up until it's done. English, Hinglish, Hindi and Urdu.">
+<meta property="og:title" content="Nemo · Say it once. It lands.">
+<meta property="og:description" content="Voice-first handoffs for Slack, Microsoft Teams, Google Chat and Discord.">
+<meta name="theme-color" content="#0d0d0d">
+<link rel="icon" href="assets/nemo-icon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&family=Noto+Nastaliq+Urdu&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="announce"><b>New</b><span class="hide-sm">Microsoft Teams, Google Chat and Discord are here.</span><a href="#works">See integrations →</a></div>
+
+<header class="nav" id="nav"><div class="wrap">
+  <a class="brand" href="index.html"><img src="assets/nemo-icon.svg" alt="">nemo</a>
+  <ul>
+    <li><a href="#how">How it works</a></li>
+    <li><a href="#asks">Smart routing</a></li>
+    <li><a href="#features">Features</a></li>
+    <li><a href="#privacy">Privacy</a></li>
+    <li><a href="#faq">FAQ</a></li>
+  </ul>
+  <div class="right">
+    <a class="btn ghost sm" href="https://github.com/Naimishomar/Nemo">GitHub</a>
+    <a class="btn primary sm" href="download.html">Download</a>
+  </div>
+</div></header>
+
+<main>
+
+<!-- HERO -->
+<section class="hero"><div class="wrap">
+  <span class="eyebrow"><i></i>Voice handoffs for teams</span>
+  <h1>Say it once.<br><em class="c">It lands.</em></h1>
+  <p class="sub">Hold a key and speak, in English, Hinglish, Hindi or Urdu. Nemo posts it in the right channel, tags the right person, opens the ticket, and follows up until it's done.</p>
+  <div class="ctas">
+    <a class="btn primary" href="download.html"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M16.4 12.6c0-2.6 2.1-3.8 2.2-3.9-1.2-1.8-3.1-2-3.7-2-1.6-.2-3.1.9-3.9.9-.8 0-2-.9-3.4-.9-1.7 0-3.3 1-4.2 2.6-1.8 3.1-.5 7.8 1.3 10.3.9 1.2 1.9 2.6 3.2 2.6 1.3-.1 1.8-.8 3.3-.8s2 .8 3.4.8c1.4 0 2.3-1.3 3.1-2.5 1-1.4 1.4-2.8 1.4-2.9-.1 0-2.7-1-2.7-4.2zM13.9 4.9c.7-.9 1.2-2 1-3.2-1 0-2.3.7-3 1.6-.7.8-1.2 2-1.1 3.1 1.2.1 2.3-.6 3.1-1.5z"/></svg>Download for Mac</a>
+    <a class="btn ghost" href="#demo">Watch it work</a>
+  </div>
+  <p class="fine">Free during beta · macOS on Apple Silicon · Your voice never leaves your Mac</p>
+
+  <div class="demo reveal" id="demo">
+    <div class="frame"><iframe src="demo.html" title="Nemo demo: a spoken request becomes a tagged message, then the owner accepts" loading="lazy"></iframe></div>
+    <div class="cap"><span><i></i>Real app UI</span><span><i></i>Asks when unsure</span><span><i></i>Lands tagged, owner answers</span></div>
+  </div>
+</div></section>
+
+<!-- WORKS WITH -->
+<section class="works" id="works"><div class="wrap">
+  <div class="label">Works where your team already talks</div>
+  <div class="marks">
+    <span>Slack</span><span>Microsoft Teams</span><span>Google Chat</span><span>Discord</span>
+    <i class="sep"></i>
+    <span>Jira</span><span>Linear</span><span>Plane</span>
+  </div>
+</div></section>
+
+<!-- HOW IT WORKS -->
+<section class="sec" id="how"><div class="wrap">
+  <div class="center reveal">
+    <div class="kicker">How it works</div>
+    <h2>From voice to done,<br>without typing a word.</h2>
+    <p class="lead">One sentence replaces the message, the tag, the ticket and the reminder you'd have set for later.</p>
+  </div>
+  <div class="steps">
+    <div class="stepc reveal">
+      <div class="n">01</div><h3>Hold ⌥ Space and speak</h3>
+      <p>Talk the way you would to a colleague. Ramble, correct yourself, mix languages.</p>
+      <div class="vis" style="flex-direction:column;align-items:center"><div class="keys"><span>⌥</span><span class="w">Space</span></div><span class="ui-pill"><span class="ui-wave"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>Aman ko bolo staging deploy kar de…</span></div>
+    </div>
+    <div class="stepc reveal">
+      <div class="n">02</div><h3>Nemo checks who and where</h3>
+      <p>It finds the person, the channel, the ticket and the follow-up time. Anything unclear, it asks.</p>
+      <div class="vis"><div class="ui-col">
+        <div class="ui-opts"><div class="ui-opt pick"><b>1</b>#devops</div><div class="ui-opt"><b>2</b>#release</div><div class="ui-opt"><b>3</b>DM</div></div>
+        <span class="ui-pill ask"><span class="ui-wave"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>Kis group me bhejun?</span>
+      </div></div>
+    </div>
+    <div class="stepc reveal">
+      <div class="n">03</div><h3>It lands, then follows up</h3>
+      <p>Posted as you, with the tag and ticket link. No answer? Two reminders, then your escalation contact.</p>
+      <div class="vis"><div class="ui-inc">
+        <div class="top"><img src="assets/nemo-icon.svg" alt="">Nemo</div>
+        <b>Riya · #devops</b><p>Staging deploy kar do.</p>
+        <div class="ui-ans"><span>Accept</span><span>Busy</span><span>Done</span></div>
+      </div></div>
+    </div>
+  </div>
+</div></section>
+
+<!-- ASKS BEFORE IT GUESSES -->
+<section class="sec" id="asks" style="padding-top:40px"><div class="wrap split">
+  <div class="reveal">
+    <div class="kicker">Smart routing</div>
+    <h2>It asks before<br>it guesses.</h2>
+    <p class="lead">Wrong person, wrong channel, wrong ticket: that's how handoffs get lost. Nemo resolves names in microseconds, and when two answers fit, it asks you.</p>
+    <ul class="asks" id="asksList">
+      <li class="on" data-k="0"><span class="said">“Abhinav ko tag kar do”</span><b>Two Abhinavs? It asks which one.</b><span>With their emails, so you can tell them apart.</span></li>
+      <li data-k="1"><span class="said">“Abhinav ko bolo deploy kar de”</span><b>No group named? It lists his.</b><span>Only the channels Abhinav is actually in, plus DM on Slack.</span></li>
+      <li data-k="2"><span class="said">“@all ko bolo standup 10 baje”</span><b>Everyone? It asks where.</b><span>Then tags the whole channel: @channel, @everyone, or the Teams channel.</span></li>
+    </ul>
+  </div>
+  <div class="stagebox reveal" id="asksStage">
+    <div class="behind" aria-hidden="true"><div class="bh"><i></i><i></i><i></i></div>
+      <div class="bl"><span style="width:38%"></span><span style="width:82%"></span><span style="width:64%"></span><span style="width:30%"></span><span style="width:76%"></span><span style="width:52%"></span></div></div>
+    <div class="ui-col" id="asksCol"></div></div>
+</div></section>
+
+<!-- LANGUAGES -->
+<section class="sec" id="languages" style="background:var(--bg2);border-top:1px solid var(--edge);border-bottom:1px solid var(--edge)"><div class="wrap center">
+  <div class="reveal">
+    <div class="kicker">Four languages</div>
+    <h2>Speak the way you speak.</h2>
+    <p class="lead">Say it in Hinglish, send it in English. Or Hindi, or Urdu, in their own scripts. Switch with one word, or one tap on the preview.</p>
+  </div>
+  <div class="langs reveal">
+    <div class="tabs" id="tabs" role="tablist">
+      <button class="on" data-l="hinglish">Hinglish</button><button data-l="en">English</button><button data-l="hi">हिंदी</button><button data-l="ur">اردو</button>
+    </div>
+    <div class="said-big" id="saidBig">Staging deploy kar do. Do ghante me check karungi.</div>
+    <div class="note">Same message, translated on your Mac by the local model.</div>
+  </div>
+</div></section>
+
+<!-- FEATURES -->
+<section class="sec" id="features"><div class="wrap">
+  <div class="center reveal">
+    <div class="kicker">Everything a handoff needs</div>
+    <h2>Not just a message.<br>A handoff that finishes.</h2>
+  </div>
+  <div class="bento">
+    <div class="tile t4 reveal">
+      <h3>Tickets, created or updated</h3>
+      <p>Say “ticket bana do” and Nemo opens it in Jira, Linear or Plane, assigned to the person you tagged. Say a key like DEVOPS-142 and it comments there instead.</p>
+      <div class="vis">
+        <div class="trackers"><span class="on">Jira</span><span>Linear</span><span>Plane</span></div>
+        <div class="ticket"><div class="k"><i></i>DEVOPS-142 · Created by voice</div><div class="t">Deploy the release branch to staging</div>
+          <div class="r"><span class="ui-chip tag">@Aman Gupta</span><span class="ui-chip">Urgent</span><span class="ui-chip">#devops</span></div></div>
+      </div>
+    </div>
+    <div class="tile t2 reveal">
+      <h3>Follow-ups that chase for you</h3>
+      <p>“2 ghante me check karna, nahi kare to Rahul ko batana.”</p>
+      <div class="vis"><ul class="timeline">
+        <li class="hot">Sent to Aman <time>2:00</time></li>
+        <li>Reminder <time>4:00</time></li>
+        <li>Reminder <time>6:00</time></li>
+        <li class="hot">Escalated to Rahul <time>8:00</time></li>
+      </ul></div>
+    </div>
+    <div class="tile t2 reveal">
+      <h3>Owners answer in one tap</h3>
+      <p>Read aloud on their Mac. Accept, Busy or Done, by button or by voice: “haan, 5 baje tak.”</p>
+      <div class="vis"><div class="ui-inc">
+        <div class="top"><img src="assets/nemo-icon.svg" alt="">Nemo · Reminder</div>
+        <b>Riya · #devops</b><p>Staging deploy kar do.</p>
+        <div class="ui-ans"><span>Accept</span><span>Busy</span><span>Done</span></div>
+      </div></div>
+    </div>
+    <div class="tile t4 reveal">
+      <h3>One record of who was asked what</h3>
+      <p>Every handoff with its owner, ticket and full history: delivered, heard, reminded, accepted. Kept for 30 days, then deleted.</p>
+      <div class="vis records">
+        <div class="rec"><div class="tx">Staging deploy kar do.<small>Riya → Aman Gupta · #devops · DEVOPS-142 · 2h ago</small></div><span class="st a">Accepted</span></div>
+        <div class="rec"><div class="tx">Did you finish the task I gave you?<small>Riya → Abhinav Sharma · #acme-team · 5h ago</small></div><span class="st e">Escalated</span></div>
+        <div class="rec"><div class="tx">Kal ki meeting 11 baje hai.<small>Riya → everyone · #general · 1d ago</small></div><span class="st s">Sent</span></div>
+      </div>
+    </div>
+    <div class="tile t3 reveal">
+      <h3>Runs on your Mac</h3>
+      <p>Speech-to-text and the language model run locally on Apple Silicon. No audio upload, no per-minute bill.</p>
+      <div class="vis models">
+        <div class="model on"><div><b>Whisper Large v3 Turbo</b><small>Voice model · 0.57 GB</small></div><span class="ui-chip okc">In use</span></div>
+        <div class="model on"><div><b>Qwen3 4B</b><small>AI model · 2.5 GB</small></div><span class="ui-chip okc">In use</span></div>
+        <div class="model"><div><b>Qwen3 8B</b><small>AI model · 5.0 GB · 16 GB+ RAM</small></div><span class="dlb">Download</span></div>
+      </div>
+    </div>
+    <div class="tile t3 reveal">
+      <h3>Posted as you</h3>
+      <p>Messages come from your own account on Slack, Teams and Google Chat, so they read like you wrote them. On Discord, Nemo's bot posts in your name.</p>
+      <div class="vis"><div class="ui-card" style="max-width:380px">
+        <div class="ui-to">To <span class="ui-chip">#devops</span><span class="ui-chip tag">@Aman Gupta</span></div>
+        <div class="ui-meta"><span data-i="▣">New Jira ticket in DEVOPS</span><span data-i="◷">Check in 2h</span></div>
+        <div class="ui-msg">Staging deploy kar do.</div>
+      </div></div>
+    </div>
+  </div>
+</div></section>
+
+<!-- SPEED -->
+<section class="sec" id="speed" style="padding-top:40px"><div class="wrap">
+  <div class="reveal">
+    <div class="kicker">Built for speed</div>
+    <h2>Faster than<br>typing it out.</h2>
+    <p class="lead">Routing is deterministic, written in Rust, and runs before any model call. While Nemo asks you a question, the model is already writing the message.</p>
+  </div>
+  <div class="nums reveal">
+    <div class="num"><div class="v">&lt;16<small>ms</small></div><div class="l">Hotkey to listening</div></div>
+    <div class="num"><div class="v">~0.3<small>s</small></div><div class="l">Speech to text, on device</div></div>
+    <div class="num"><div class="v">µs</div><div class="l">To find the person and channel</div></div>
+    <div class="num"><div class="v">1–2<small>s</small></div><div class="l">Speech to preview</div></div>
+  </div>
+  <p class="foot-note">Design targets on Apple Silicon with the recommended models.</p>
+</div></section>
+
+<!-- PRIVACY -->
+<section class="sec" id="privacy" style="background:var(--bg2);border-top:1px solid var(--edge);border-bottom:1px solid var(--edge)"><div class="wrap">
+  <div class="reveal" style="max-width:760px">
+    <div class="kicker">Privacy</div>
+    <h2>Your voice stays<br>on your laptop.</h2>
+    <p class="lead">Audio and transcripts never leave your Mac. Account sign-ins live in your Keychain. Records are deleted after 30 days.</p>
+  </div>
+  <div class="priv">
+    <div class="pv reveal"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></div><h3>On-device voice</h3><p>Whisper and the language model run locally. Nothing you say is uploaded.</p></div>
+    <div class="pv reveal"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="10" width="16" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></div><h3>Keychain sign-in</h3><p>Slack, Teams, Google, Discord and tracker tokens stay in your Mac's Keychain, never on our servers.</p></div>
+    <div class="pv reveal"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div><h3>30-day records</h3><p>Handoff records are kept for 30 days so follow-ups work, then deleted automatically.</p></div>
+    <div class="pv reveal"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M8 9l-4 3 4 3M16 9l4 3-4 3M13.5 6l-3 12"/></svg></div><h3>Open source</h3><p>Read every line on GitHub. See exactly what is stored and where.</p></div>
+  </div>
+  <p class="reveal" style="margin-top:40px"><a class="btn ghost sm" href="privacy.html">How your data is handled →</a></p>
+</div></section>
+
+<!-- ROLES -->
+<section class="sec" id="teams"><div class="wrap">
+  <div class="center reveal">
+    <div class="kicker">For teams that hand off work all day</div>
+    <h2>Less chasing.<br>More done.</h2>
+  </div>
+  <div class="roles">
+    <div class="role reveal"><h3>Engineering leads</h3><p>Assign, ticket and track from between meetings, without opening three tabs.</p><q>“Aman ko bolo PR review kare, DEVOPS-12 pe comment kar do.”</q></div>
+    <div class="role reveal"><h3>Ops and on-call</h3><p>Escalations that escalate themselves when nobody answers.</p><q>“Abhi check karo, nahi kare to Rahul ko batana.”</q></div>
+    <div class="role reveal"><h3>Founders</h3><p>Ten handoffs on a walk. Every one with an owner and a record.</p><q>“Sabko bolo kal ka demo 11 baje hai.”</q></div>
+    <div class="role reveal"><h3>Support teams</h3><p>Route a customer issue to the right engineer with a ticket attached.</p><q>“Backend channel me ticket bana do, urgent.”</q></div>
+  </div>
+</div></section>
+
+<!-- FAQ -->
+<section class="sec" id="faq" style="padding-top:40px"><div class="wrap">
+  <div class="center reveal"><div class="kicker">FAQ</div><h2>Good questions.</h2></div>
+  <div class="faq reveal">
+    <details open><summary>What is Nemo?</summary><p>A Mac app for handing off work by voice. Hold <code>⌥ Space</code>, say who should do what, and Nemo posts it in the right channel with the person tagged, creates or updates the ticket, and follows up until the owner answers.</p></details>
+    <details><summary>Which apps does it work with?</summary><p>Slack, Microsoft Teams, Google Chat and Discord for messages; Jira, Linear and Plane for tickets. Connect any mix of them from the app.</p></details>
+    <details><summary>Which languages can I speak?</summary><p>English, Hinglish, Hindi and Urdu, mixed freely. You choose the language the message is sent in: say “English me bhejo” or tap it on the preview.</p></details>
+    <details><summary>What happens when it isn't sure who I mean?</summary><p>It asks. Two people with the same name, a person with no group named, “@all” with no channel: Nemo shows the options on a card and you pick by voice (“pehla”, “Sharma”) or by click.</p></details>
+    <details><summary>Does my voice leave my laptop?</summary><p>No. Speech-to-text and the language model run on your Mac. Only the final message is posted to your chat app, and a handoff record goes to Nemo's relay so follow-ups can work.</p></details>
+    <details><summary>Where are my messages stored?</summary><p>The message is in your chat app, as if you'd typed it. Nemo keeps a handoff record (text, owner, ticket, history) for 30 days to run reminders and escalations, then deletes it. Your sign-in tokens never leave your Keychain.</p></details>
+    <details><summary>Do the people I message need Nemo?</summary><p>No. They get a normal tagged message, and reminders arrive in the same thread. With Nemo installed, they also hear it read aloud and can answer Accept, Busy or Done in one tap.</p></details>
+    <details><summary>How do follow-ups and escalation work?</summary><p>Say when to check (“2 ghante me check karna”) and who to tell if nothing happens (“nahi kare to Rahul ko batana”). Nemo sends two reminders, then escalates. Any answer from the owner stops it.</p></details>
+    <details><summary>What do I need to run it?</summary><p>A Mac with Apple Silicon. The models download in the app: about 3 GB for the recommended pair, more for the larger ones. 16 GB of RAM lets you use the bigger language model.</p></details>
+    <details><summary>Is it free?</summary><p>Nemo is in beta and free to download. The code is on GitHub.</p></details>
+    <details><summary>Windows or Linux?</summary><p>Not yet. macOS on Apple Silicon comes first; Windows and Linux are on the roadmap.</p></details>
+  </div>
+</div></section>
+
+<!-- FINAL CTA -->
+<section class="final"><div class="wrap">
+  <img class="mark reveal" src="assets/nemo-icon.svg" alt="">
+  <h2 class="reveal">Stop chasing.<br><em class="c">Start saying.</em></h2>
+  <p class="lead reveal" style="margin:22px auto 0">Your next handoff is one sentence away.</p>
+  <div class="reveal" style="margin-top:34px;display:flex;gap:12px;justify-content:center;flex-wrap:wrap">
+    <a class="btn primary" href="download.html">Download for Mac</a><a class="btn ghost" href="https://github.com/Naimishomar/Nemo">View on GitHub</a>
+  </div>
+</div></section>
+
+</main>
+
+<footer><div class="wrap">
+  <div class="fgrid">
+    <div><a class="brand" href="index.html"><img src="assets/nemo-icon.svg" alt="">nemo</a><p class="blurb">Voice-first handoffs for teams. Say it once; it lands, and it gets done.</p></div>
+    <div><h4>Product</h4><ul><li><a href="download.html">Download</a></li><li><a href="index.html#how">How it works</a></li><li><a href="index.html#features">Features</a></li><li><a href="index.html#works">Integrations</a></li></ul></div>
+    <div><h4>Resources</h4><ul><li><a href="https://github.com/Naimishomar/Nemo">GitHub</a></li><li><a href="https://github.com/Naimishomar/Nemo/blob/main/docs/HLD.md">Architecture</a></li><li><a href="https://github.com/Naimishomar/Nemo/releases">Releases</a></li><li><a href="index.html#faq">FAQ</a></li></ul></div>
+    <div><h4>Trust</h4><ul><li><a href="privacy.html">Privacy</a></li><li><a href="privacy.html#stored">What we store</a></li><li><a href="https://github.com/Naimishomar/Nemo/issues">Report an issue</a></li></ul></div>
+  </div>
+  <img class="wordmark" src="assets/nemo-logo.svg" alt="nemo">
+  <div class="legal"><span>© <span class="yr">2026</span> Nemo</span><span>Made for teams who'd rather say it.</span></div>
+</div></footer>
+
+<script src="site.js"></script>
+</body>
+</html>

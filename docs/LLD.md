@@ -11,7 +11,7 @@ rust-toolchain.toml   1.99.1
 proto/nemo.proto      app <-> relay protocol (package nemo.v1)
 desktop/              crate `nemo` (edition 2024)
 relay/                crate `nemo-relay` (edition 2021)
-demo/index.html       animated product demo
+website/              site + animated demo (demo.html)
 ```
 
 ## 2. Desktop app
