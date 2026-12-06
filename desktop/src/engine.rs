@@ -6,7 +6,7 @@ use crate::models::{self, Kind, Settings};
 use crate::route::Answer;
 use crate::trackers::{self, Project, Tracker};
 use crate::ui::{AppState, Cmd, HandoffRow, Incoming, Phase, Preview, Ui};
-use crate::chat::{self, Chat};
+use crate::chat::{self, Chat, Mention};
 use crate::{accounts, audio, config::Config, llm, pb, relay, route, stt};
 use std::collections::HashMap;
 use anyhow::{anyhow, Result};
@@ -36,6 +36,8 @@ struct Draft {
     chat: &'static str,
     channel: Option<chat::Channel>, // None: a DM to the recipient
     recipient: Option<chat::User>,
+    /// "@all": tag the whole channel
+    everyone: bool,
     escalate: Option<chat::User>,
     follow_up: Option<Duration>,
     ticket: Option<TicketPlan>,
@@ -70,7 +72,7 @@ impl Draft {
         });
         Preview {
             channel: self.channel.as_ref().map_or_else(|| "DM".into(), |c| c.name.clone()),
-            recipient: self.recipient.as_ref().map(|u| u.name.clone()),
+            recipient: if self.everyone { Some("all".into()) } else { self.recipient.as_ref().map(|u| u.name.clone()) },
             message: self.message.clone(),
             language: self.language.clone(),
             ticket,
@@ -79,12 +81,53 @@ impl Draft {
     }
 }
 
+/// One answer to a "kaun sa?" question.
+#[derive(Clone)]
+enum Choice {
+    Person(&'static str, chat::User),
+    Channel(&'static str, chat::Channel),
+    Dm,
+}
+
+impl Choice {
+    /// What the speaker says to pick it.
+    fn name(&self) -> String {
+        match self {
+            Choice::Person(_, u) => u.name.clone(),
+            Choice::Channel(_, c) => c.name.clone(),
+            Choice::Dm => "DM".into(),
+        }
+    }
+
+    /// What the card shows: enough to tell two Abhinavs, or two #generals, apart.
+    fn label(&self, platforms: bool) -> String {
+        let on = |p: &str| if platforms { format!(" · {}", chat::title(p)) } else { String::new() };
+        match self {
+            Choice::Person(p, u) if u.email.is_empty() => format!("{}{}", u.name, on(p)),
+            Choice::Person(p, u) => format!("{} · {}{}", u.name, u.email, on(p)),
+            Choice::Channel(p, c) => format!("#{}{}", c.name, on(p)),
+            Choice::Dm => "DM".into(),
+        }
+    }
+}
+
+/// The card lists this many; any other option can still be picked by saying its name.
+const MAX_SHOWN: usize = 6;
+
+type Spec = (String, tokio::task::JoinHandle<Result<Option<String>>>);
+
 #[derive(Default)]
 struct Session {
     turns: Vec<String>,
     chat: Option<&'static str>,
     channel: Option<chat::Channel>,
     direct: bool,
+    everyone: bool,
+    /// the open "kaun sa?" question
+    question: Option<Vec<Choice>>,
+    /// the message being pulled out of what was said so far, started before any question is
+    /// asked so the answer to it doesn't wait on the model
+    spec: Option<Spec>,
     recipient: Option<chat::User>,
     escalate: Option<chat::User>,
     language: Option<String>,
@@ -101,7 +144,7 @@ impl Session {
 /// The two models, loaded and warm.
 struct Brain {
     stt: Arc<stt::Stt>,
-    llm: llm::Llm,
+    llm: Arc<llm::Llm>,
 }
 
 enum Mic {
@@ -332,7 +375,9 @@ impl Engine {
         match r {
             Ok((c, a)) => {
                 eprintln!("[nemo] {provider}: {} channels, {} people", c.channels.len(), c.users.len());
-                self.chats.write().unwrap().insert(provider, Arc::new(c));
+                let c = Arc::new(c);
+                self.chats.write().unwrap().insert(provider, c.clone());
+                self.rt.spawn(c.load_members());
                 self.links[provider].auth.send_replace(Some(a));
                 self.app_update(move |s| {
                     s.chats.insert(provider, label);
@@ -405,7 +450,25 @@ impl Engine {
             u.text = text;
             u.preview = preview;
             u.incoming = None;
+            u.options = vec![];
         });
+    }
+
+    /// Asks "kaun sa?" with the options listed on the card; answered by click, name or place.
+    fn ask_choice(&self, s: &mut Session, prompt: &str, options: Vec<Choice>) -> Result<()> {
+        let platforms = options.iter().any(|o| matches!(o, Choice::Person(p, _) | Choice::Channel(p, _) if Some(*p) != s.chat)) && self.chats.read().unwrap().len() > 1;
+        let shown: Vec<String> = options.iter().take(MAX_SHOWN).map(|o| o.label(platforms)).collect();
+        s.question = Some(options);
+        let text = prompt.to_string();
+        self.ui.update(move |u, _| {
+            u.phase = Phase::Asking;
+            u.text = text;
+            u.preview = None;
+            u.incoming = None;
+            u.options = shown;
+        });
+        say(prompt);
+        Ok(())
     }
 
     fn ask(&self, text: &str, preview: Option<Preview>) {
@@ -483,7 +546,7 @@ impl Engine {
             let llm = llm::Llm::start(&me.cfg.llama_server, &lm.path().to_string_lossy(), me.cfg.llm_port).await;
             match (stt, llm) {
                 (Ok(Ok(stt)), Ok(llm)) => {
-                    *me.brain.write().await = Some(Brain { stt: Arc::new(stt), llm });
+                    *me.brain.write().await = Some(Brain { stt: Arc::new(stt), llm: Arc::new(llm) });
                     me.status(format!("Ready in {:.1}s · hold {} and speak", t.elapsed().as_secs_f32(), s.hotkey));
                     me.app_update(|s| s.ready = true);
                 }
@@ -591,7 +654,7 @@ impl Engine {
         r
     }
 
-    async fn process(self: &Arc<Self>, llm: &llm::Llm, text: String) -> Result<()> {
+    async fn process(self: &Arc<Self>, llm: &Arc<llm::Llm>, text: String) -> Result<()> {
         let chats = self.chats();
         if chats.is_empty() {
             return Err(anyhow!(NO_CHAT));
@@ -636,36 +699,93 @@ impl Engine {
             }
         }
 
-        s.turns.push(text);
+        // An answer to "kaun sa?" picks one option and adds nothing to the message.
+        let mut answered = false;
+        if let Some(options) = s.question.take() {
+            let names: Vec<String> = options.iter().map(Choice::name).collect();
+            if let Some(i) = route::pick(&text, &names) {
+                answered = true;
+                match options[i].clone() {
+                    Choice::Person(p, u) => {
+                        s.chat = Some(p);
+                        s.recipient = Some(u);
+                    }
+                    Choice::Channel(p, c) => {
+                        s.chat = Some(p);
+                        s.channel = Some(c);
+                    }
+                    Choice::Dm => s.direct = true,
+                }
+            }
+        }
+        if !answered {
+            s.turns.push(text.clone());
+        }
         let said = s.turns.join("\n");
+        // Start pulling the message out now; if a question comes next, it is ready by the answer.
+        if s.spec.as_ref().is_none_or(|(k, _)| *k != said) {
+            if let Some((_, h)) = s.spec.take() {
+                h.abort();
+            }
+            let (llm, t) = (llm.clone(), said.clone());
+            s.spec = Some((said.clone(), tokio::spawn(async move { extract(&llm, &t).await })));
+        }
+
         // Routing is deterministic and runs before any model call, so a missing answer costs no model time.
-        let (head, tail) = route::split_escalation(&said);
+        let (_, tail) = route::split_escalation(&said);
+        // Who and where come from the newest turn, so "nahi, Aman ko" corrects the last one.
+        let fresh = if answered { String::new() } else { route::split_escalation(&text).0 };
         // Which platform: named ("teams me"), else the one whose channel was named, else the only one.
         if s.chat.is_none() {
             s.chat = route::platform(&said).filter(|p| chats.contains_key(p));
         }
         let order: Vec<&Arc<Chat>> = chat::PROVIDERS.iter().filter_map(|p| chats.get(p)).filter(|c| s.chat.is_none_or(|p| p == c.provider)).collect();
-        if s.channel.is_none() {
-            if let Some((c, ch)) = order.iter().find_map(|c| route::channel(&head, &c.channels).map(|ch| (c, ch.clone()))) {
-                s.chat = Some(c.provider);
-                s.channel = Some(ch);
+        let groups: Vec<(&'static str, &chat::Channel)> = order.iter().flat_map(|c| c.channels.iter().map(move |ch| (c.provider, ch))).collect();
+        let found = route::top(&fresh, &groups, |(_, ch)| ch.name.as_str());
+        match found.as_slice() {
+            [] => {}
+            [(p, ch)] => {
+                s.chat = Some(p);
+                s.channel = Some((*ch).clone());
+            }
+            many => {
+                let options = many.iter().map(|(p, ch)| Choice::Channel(p, (*ch).clone())).collect();
+                return self.ask_choice(&mut s, "Kaun sa group?", options);
             }
         }
         if s.chat.is_none() && chats.len() == 1 {
             s.chat = chats.keys().next().copied();
         }
-        let people: Vec<&Arc<Chat>> = match s.chat {
-            Some(p) => vec![&chats[p]],
-            None => order.clone(),
-        };
-        if let Some((c, u)) = people.iter().find_map(|c| route::user(&head, &c.users).map(|u| (c.provider, u.clone()))) {
-            s.chat.get_or_insert(c);
-            s.recipient = Some(u);
+        if !answered && route::everyone(&text) {
+            s.everyone = true;
+            s.recipient = None;
+        }
+        if !s.everyone {
+            let pool: Vec<&Arc<Chat>> = match s.chat {
+                Some(p) => vec![&chats[p]],
+                None => order.clone(),
+            };
+            let people: Vec<(&'static str, &chat::User)> = pool.iter().flat_map(|c| c.users.iter().map(move |u| (c.provider, u))).collect();
+            match route::top(&fresh, &people, |(_, u)| u.name.as_str()).as_slice() {
+                [] => {}
+                [(p, u)] => {
+                    s.chat.get_or_insert(p);
+                    s.recipient = Some((*u).clone());
+                }
+                many => {
+                    let first = |u: &chat::User| u.name.split_whitespace().next().unwrap_or_default().to_string();
+                    let same = many.iter().all(|(_, u)| first(u) == first(many[0].1));
+                    let prompt = if same { format!("{} {} hain, kaun sa?", many.len(), first(many[0].1)) } else { "Kisko bhejun?".into() };
+                    let options = many.iter().map(|(p, u)| Choice::Person(p, (*u).clone())).collect();
+                    return self.ask_choice(&mut s, &prompt, options);
+                }
+            }
         }
         if let Some(u) = s.chat.and_then(|p| tail.as_deref().and_then(|t| route::user(t, &chats[p].users))) {
             s.escalate = Some(u.clone());
         }
-        s.direct |= route::direct(&said) && s.chat.is_some_and(|p| chats[p].can_dm());
+        s.direct |= !s.everyone && route::direct(&said) && s.chat.is_some_and(|p| chats[p].can_dm());
+        s.direct &= !s.everyone;
         if let Some(l) = route::language(&said) {
             s.language = Some(l.to_string());
         }
@@ -696,20 +816,40 @@ impl Engine {
             }
         }
 
+        // Where: a person's own groups to pick from, or the speaker's groups for "@all".
         if s.channel.is_none() && !s.direct {
-            let dm = s.recipient.is_some() && s.chat.is_some_and(|p| chats[p].can_dm());
-            self.ask(if dm { "Kis group me bhejun? Ya DM?" } else { "Kis group me bhejun?" }, None);
-            return Ok(());
+            if let (Some(p), Some(u)) = (s.chat, s.recipient.clone()) {
+                let c = &chats[p];
+                let mut options: Vec<Choice> = c.channels_with(&u.id).into_iter().map(|ch| Choice::Channel(p, ch)).collect();
+                let first = u.name.split_whitespace().next().unwrap_or_default().to_string();
+                let prompt = match (options.is_empty(), c.can_dm()) {
+                    (false, true) => format!("{first} ko kis group me tag karun? Ya DM?"),
+                    (false, false) => format!("{first} ko kis group me tag karun?"),
+                    (true, true) => format!("{first} aapke kisi group me nahi hai. DM karun, ya group ka naam bolo?"),
+                    (true, false) => format!("{first} aapke kisi group me nahi hai. Group ka naam bolo"),
+                };
+                if c.can_dm() {
+                    options.push(Choice::Dm);
+                }
+                return self.ask_choice(&mut s, &prompt, options);
+            }
+            let options: Vec<Choice> = groups.iter().map(|(p, ch)| Choice::Channel(p, (*ch).clone())).collect();
+            let prompt = if s.everyone { "Sabko kis group me bolun?" } else { "Kis group me bhejun?" };
+            return self.ask_choice(&mut s, prompt, options);
         }
         let Some(chat) = s.chat else {
             self.ask("Slack, Teams, Google Chat ya Discord?", None);
             return Ok(());
         };
-        if s.channel.is_none() && s.recipient.is_none() {
-            self.ask("Kisko bhejna hai?", None);
-            return Ok(());
-        }
-        let Some(intent) = extract(llm, &said).await? else {
+        let intent = match s.spec.take() {
+            Some((k, h)) if k == said => h.await??,
+            Some((_, h)) => {
+                h.abort();
+                extract(llm, &said).await?
+            }
+            None => extract(llm, &said).await?,
+        };
+        let Some(intent) = intent else {
             self.ask("Kya bolna hai?", None);
             return Ok(());
         };
@@ -721,6 +861,7 @@ impl Engine {
             chat,
             channel: s.channel.clone(),
             recipient: s.recipient.clone(),
+            everyone: s.everyone,
             escalate: s.escalate.clone().filter(|_| follow_up.is_some()),
             follow_up,
             ticket: s.ticket.clone(),
@@ -777,7 +918,12 @@ impl Engine {
             (None, Some(u)) => u.id.clone(),
             (None, None) => unreachable!("process() asks for a channel or a person"),
         };
-        let (chat_channel_id, chat_message_id) = c.post(&target, d.recipient.as_ref(), &text, None).await?;
+        let mention = match (&d.recipient, d.everyone) {
+            (_, true) => Mention::Everyone,
+            (Some(u), _) => Mention::User(u),
+            (None, _) => Mention::None,
+        };
+        let (chat_channel_id, chat_message_id) = c.post(&target, mention, &text, None).await?;
         let client_id = format!("{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos());
         // Every message goes into the handoff record (R2, 30 days), tagged or not.
         self.links[d.chat].relay.post(pb::Post {
@@ -847,6 +993,14 @@ impl Engine {
                 Cmd::Answer(p, seq, a) => {
                     me.answer(p, seq, a, "").await;
                     Ok(())
+                }
+                // A click on an option: the same as saying its place.
+                Cmd::Choose(i) => {
+                    let brain = me.brain.read().await;
+                    match (brain.as_ref(), me.session.lock().await.question.is_some()) {
+                        (Some(b), true) => me.process(&b.llm.clone(), (i + 1).to_string()).await,
+                        _ => Ok(()),
+                    }
                 }
             };
             if let Err(e) = r {
@@ -941,14 +1095,14 @@ impl Engine {
             Ok(pb::AckKind::Reminded) => {
                 // The reminder also goes in the chat thread, for owners who don't run Nemo.
                 if let Some(ts) = thread {
-                    c.post(&task.chat_channel_id, Some(&c.user(&r.by)), &format!("Reminder: {}", task.text), Some(ts)).await?;
+                    c.post(&task.chat_channel_id, Mention::User(&c.user(&r.by)), &format!("Reminder: {}", task.text), Some(ts)).await?;
                 }
                 (format!("{by} ko yaad dilaya"), false)
             }
             Ok(pb::AckKind::Escalated) => {
                 if let Some(ts) = thread {
                     let owners: Vec<String> = task.to.iter().map(|u| c.name(u)).collect();
-                    c.post(&task.chat_channel_id, Some(&c.user(&r.by)), &format!("{} ne abhi tak jawab nahi diya: {}", owners.join(", "), task.text), Some(ts)).await?;
+                    c.post(&task.chat_channel_id, Mention::User(&c.user(&r.by)), &format!("{} ne abhi tak jawab nahi diya: {}", owners.join(", "), task.text), Some(ts)).await?;
                 }
                 (format!("{by} ko escalate kiya"), true)
             }

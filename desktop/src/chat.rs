@@ -6,8 +6,8 @@ use crate::accounts::{self, ChatAccount};
 use crate::relay;
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, RwLock};
 
 pub const PROVIDERS: [&str; 4] = ["slack", "teams", "gchat", "discord"];
 
@@ -85,12 +85,24 @@ impl Auth {
     }
 }
 
+/// Who a message tags.
+#[derive(Clone, Copy)]
+pub enum Mention<'a> {
+    None,
+    User(&'a User),
+    /// the whole channel ("@all")
+    Everyone,
+}
+
 pub struct Chat {
     pub provider: &'static str,
     pub auth: Arc<Auth>,
     http: reqwest::Client,
     pub users: Vec<User>,
     pub channels: Vec<Channel>,
+    /// channel id -> member user ids, for "which of Abhinav's groups?". A channel missing here
+    /// has unknown members (Slack fills in the background; Discord never: everyone sees all).
+    members: RwLock<HashMap<String, HashSet<String>>>,
 }
 
 const GRAPH: &str = "https://graph.microsoft.com/v1.0";
@@ -98,7 +110,7 @@ const GCHAT: &str = "https://chat.googleapis.com/v1";
 
 impl Chat {
     pub async fn load(provider: &'static str, auth: Arc<Auth>) -> Result<Self> {
-        let mut c = Self { provider, auth, http: reqwest::Client::new(), users: vec![], channels: vec![] };
+        let mut c = Self { provider, auth, http: reqwest::Client::new(), users: vec![], channels: vec![], members: RwLock::default() };
         match provider {
             "slack" => c.load_slack().await?,
             "teams" => c.load_teams().await?,
@@ -114,6 +126,49 @@ impl Chat {
 
     pub fn user(&self, id: &str) -> User {
         self.users.iter().find(|u| u.id == id).cloned().unwrap_or(User { id: id.into(), name: id.into(), email: String::new() })
+    }
+
+    /// The channels `user` is in, for asking where to tag them. When no membership is known on
+    /// this platform at all, every channel.
+    pub fn channels_with(&self, user: &str) -> Vec<Channel> {
+        let m = self.members.read().unwrap();
+        if m.is_empty() {
+            return self.channels.clone();
+        }
+        self.channels.iter().filter(|c| m.get(&c.id).is_some_and(|ids| ids.contains(user))).cloned().collect()
+    }
+
+    /// Slack lists members per channel, one call each: fetched after connecting, off the voice
+    /// path, so asking "which group?" later is a memory lookup.
+    pub async fn load_members(self: Arc<Self>) {
+        use futures_util::StreamExt;
+        if self.provider != "slack" {
+            return;
+        }
+        let ids: Vec<String> = self.channels.iter().map(|c| c.id.clone()).collect();
+        futures_util::stream::iter(ids)
+            .for_each_concurrent(4, |id| {
+                let me = self.clone();
+                async move {
+                    for attempt in 0..3u64 {
+                        match me.slack_paged("conversations.members", "members", &[("channel", &id)]).await {
+                            Ok(v) => {
+                                let set = v.iter().filter_map(|m| m.as_str().map(String::from)).collect();
+                                me.members.write().unwrap().insert(id, set);
+                                return;
+                            }
+                            // Slack allows ~100 of these a minute; back off and retry.
+                            Err(e) if e.to_string().contains("ratelimited") => tokio::time::sleep(std::time::Duration::from_secs(5 * (attempt + 1))).await,
+                            Err(e) => {
+                                eprintln!("[nemo] slack members {id}: {e:#}");
+                                return;
+                            }
+                        }
+                    }
+                }
+            })
+            .await;
+        eprintln!("[nemo] slack: members of {} channels", self.members.read().unwrap().len());
     }
 
     /// Only Slack posts a DM to a person; the others need a channel.
@@ -132,12 +187,13 @@ impl Chat {
 
     /// Posts `text`, tagging `mention` first, as a reply in `thread` when given. Returns the
     /// channel and the id a later reply should thread under.
-    pub async fn post(&self, channel: &str, mention: Option<&User>, text: &str, thread: Option<&str>) -> Result<(String, String)> {
+    pub async fn post(&self, channel: &str, mention: Mention<'_>, text: &str, thread: Option<&str>) -> Result<(String, String)> {
         match self.provider {
             "slack" => {
                 let text = match mention {
-                    Some(u) => format!("<@{}> {text}", u.id),
-                    None => text.to_string(),
+                    Mention::User(u) => format!("<@{}> {text}", u.id),
+                    Mention::Everyone => format!("<!channel> {text}"),
+                    Mention::None => text.to_string(),
                 };
                 let mut body = json!({"channel": channel, "text": text});
                 if let Some(ts) = thread {
@@ -149,16 +205,21 @@ impl Chat {
             "teams" => {
                 let Some((team, ch)) = channel.split_once('/') else { bail!("bad Teams channel id") };
                 let content = html_escape(text).replace('\n', "<br>");
-                let mut body = match mention {
-                    Some(u) => json!({
-                        "body": {"contentType": "html", "content": format!("<at id=\"0\">{}</at> {content}", html_escape(&u.name))},
-                        "mentions": [{"id": 0, "mentionText": u.name, "mentioned": {"user": {"id": u.id, "displayName": u.name, "userIdentityType": "aadUser"}}}],
-                    }),
-                    None => json!({"body": {"contentType": "html", "content": content}}),
+                let (name, mentioned) = match mention {
+                    Mention::User(u) => (u.name.clone(), Some(json!({"user": {"id": u.id, "displayName": u.name, "userIdentityType": "aadUser"}}))),
+                    Mention::Everyone => {
+                        let name = self.channels.iter().find(|c| c.id == channel).and_then(|c| c.name.split(" / ").nth(1)).unwrap_or("channel").to_string();
+                        (name.clone(), Some(json!({"conversation": {"id": ch, "displayName": name, "conversationIdentityType": "channel"}})))
+                    }
+                    Mention::None => (String::new(), None),
                 };
-                if body.get("mentions").is_none() {
-                    body["mentions"] = json!([]);
-                }
+                let body = match mentioned {
+                    Some(m) => json!({
+                        "body": {"contentType": "html", "content": format!("<at id=\"0\">{}</at> {content}", html_escape(&name))},
+                        "mentions": [{"id": 0, "mentionText": name, "mentioned": m}],
+                    }),
+                    None => json!({"body": {"contentType": "html", "content": content}, "mentions": []}),
+                };
                 let url = match thread {
                     Some(m) => format!("{GRAPH}/teams/{team}/channels/{ch}/messages/{m}/replies"),
                     None => format!("{GRAPH}/teams/{team}/channels/{ch}/messages"),
@@ -168,8 +229,9 @@ impl Chat {
             }
             "gchat" => {
                 let text = match mention {
-                    Some(u) => format!("<users/{}> {text}", u.id),
-                    None => text.to_string(),
+                    Mention::User(u) => format!("<users/{}> {text}", u.id),
+                    Mention::Everyone => format!("<users/all> {text}"),
+                    Mention::None => text.to_string(),
                 };
                 let mut body = json!({"text": text});
                 let mut url = format!("{GCHAT}/{channel}/messages");
@@ -182,8 +244,9 @@ impl Chat {
             }
             _ => {
                 let text = match mention {
-                    Some(u) => format!("<@{}> {text}", u.id),
-                    None => text.to_string(),
+                    Mention::User(u) => format!("<@{}> {text}", u.id),
+                    Mention::Everyone => format!("@everyone {text}"),
+                    Mention::None => text.to_string(),
                 };
                 let auth = self.auth.relay_auth().await?;
                 relay::discord_post(&self.auth.relay_url, auth, channel, &text, thread.unwrap_or_default()).await
@@ -258,14 +321,19 @@ impl Chat {
         let mut people: HashMap<String, User> = HashMap::new();
         for team in self.graph_all(format!("{GRAPH}/me/joinedTeams")).await? {
             let (tid, tname) = (s(&team["id"]), s(&team["displayName"]));
-            for ch in self.graph_all(format!("{GRAPH}/teams/{tid}/channels")).await? {
-                self.channels.push(Channel { id: format!("{tid}/{}", s(&ch["id"])), name: format!("{tname} / {}", s(&ch["displayName"])) });
-            }
+            let mut in_team = HashSet::new();
             for m in self.graph_all(format!("{GRAPH}/teams/{tid}/members")).await? {
                 let id = s(&m["userId"]);
                 if !id.is_empty() {
+                    in_team.insert(id.clone());
                     people.entry(id.clone()).or_insert(User { id, name: s(&m["displayName"]), email: s(&m["email"]) });
                 }
+            }
+            // ponytail: standard channels share the team's members; private channels list their own (/channels/{id}/members) if that matters.
+            for ch in self.graph_all(format!("{GRAPH}/teams/{tid}/channels")).await? {
+                let id = format!("{tid}/{}", s(&ch["id"]));
+                self.members.get_mut().unwrap().insert(id.clone(), in_team.clone());
+                self.channels.push(Channel { id, name: format!("{tname} / {}", s(&ch["displayName"])) });
             }
         }
         self.users = people.into_values().collect();
@@ -294,15 +362,18 @@ impl Chat {
         for sp in spaces.iter().filter(|sp| s(&sp["spaceType"]) == "SPACE").take(50) {
             let name = s(&sp["name"]);
             self.channels.push(Channel { id: name.clone(), name: s(&sp["displayName"]) });
+            let mut in_space = HashSet::new();
             for m in self.google_all(&format!("{GCHAT}/{name}/members?pageSize=1000"), "memberships").await? {
                 if s(&m["member"]["type"]) == "HUMAN" {
                     if let Some(id) = m["member"]["name"].as_str().and_then(|n| n.strip_prefix("users/")) {
+                        in_space.insert(id.to_string());
                         if !ids.iter().any(|x| x == id) {
                             ids.push(id.to_string());
                         }
                     }
                 }
             }
+            self.members.get_mut().unwrap().insert(name, in_space);
         }
         // Chat gives ids only; names and emails come from the Workspace directory.
         for chunk in ids.chunks(200) {
@@ -338,12 +409,19 @@ mod tests {
 
     #[test]
     fn links_and_escaping() {
-        let chat = |p: &'static str| Chat { provider: p, auth: Arc::new(Auth::new("http://x", ChatAccount::default())), http: reqwest::Client::new(), users: vec![], channels: vec![] };
+        let chat = |p: &'static str| Chat { provider: p, auth: Arc::new(Auth::new("http://x", ChatAccount::default())), http: reqwest::Client::new(), users: vec![], channels: vec![], members: RwLock::default() };
         assert_eq!(chat("slack").link("https://j/1", "DEVOPS-1"), "<https://j/1|DEVOPS-1>");
         assert_eq!(chat("discord").link("https://j/1", "DEVOPS-1"), "[DEVOPS-1](<https://j/1>)");
         assert_eq!(chat("teams").link("https://j/1", "DEVOPS-1"), "DEVOPS-1: https://j/1");
         assert!(chat("slack").can_dm() && !chat("teams").can_dm());
         assert_eq!(html_escape("<b>&"), "&lt;b&gt;&amp;");
         assert_eq!(chat("gchat").user("42").name, "42", "unknown ids still render");
+
+        let mut c = chat("slack");
+        c.channels = vec![Channel { id: "C1".into(), name: "acme".into() }, Channel { id: "C2".into(), name: "devops".into() }];
+        assert_eq!(c.channels_with("U1").len(), 2, "no membership known: every channel");
+        c.members.get_mut().unwrap().insert("C2".into(), ["U1".to_string()].into());
+        let with: Vec<String> = c.channels_with("U1").into_iter().map(|c| c.name).collect();
+        assert_eq!(with, ["devops"]);
     }
 }

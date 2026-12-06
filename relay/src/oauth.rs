@@ -21,7 +21,8 @@ const MS_GRAPH: &str = "https://graph.microsoft.com/v1.0";
 const DISCORD_API: &str = "https://discord.com/api/v10";
 /// Bot permissions asked for when a Discord server adds Nemo: view channels, send messages,
 /// read message history (for replies).
-const DISCORD_PERMISSIONS: &str = "68608";
+/// view channels, send messages, read history, mention @everyone
+const DISCORD_PERMISSIONS: &str = "199680";
 
 struct Spec {
     authorize: &'static str,
@@ -263,7 +264,7 @@ impl OAuth {
         if s(&ch["guild_id"]) != guild {
             bail!("that channel is not in your Discord server");
         }
-        let mut body = json!({"content": format!("**{from}**: {text}"), "allowed_mentions": {"parse": ["users"]}});
+        let mut body = json!({"content": format!("**{from}**: {text}"), "allowed_mentions": {"parse": ["users", "everyone"]}});
         if !reply_to.is_empty() {
             body["message_reference"] = json!({"message_id": reply_to, "fail_if_not_exists": false});
         }

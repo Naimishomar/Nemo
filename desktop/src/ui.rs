@@ -55,6 +55,8 @@ pub enum Cmd {
     Cancel,
     Language(&'static str),
     Answer(&'static str, u64, Answer),
+    /// an option on the "kaun sa?" card
+    Choose(usize),
 }
 
 /// One handoff record in the window's list.
@@ -75,6 +77,8 @@ pub struct Ui {
     pub text: String,
     pub preview: Option<Preview>,
     pub incoming: Option<Incoming>,
+    /// the answers to the question being asked, listed on a card
+    pub options: Vec<String>,
 }
 
 /// Settings window state.
@@ -174,6 +178,17 @@ fn card<S: 'static>(p: &Preview) -> El {
         .child(row().w_full().justify_between().items_center().child(langs).child(send))
 }
 
+fn options_card<S: 'static>(options: &[String]) -> El {
+    col().key("options").hit().w(380.0).padding(6.0).gap(2.0).radius(14.0).fill(Color::WHITE)
+        .border(1.0, c("#14161c14")).shadow(24.0, 60.0, c("#14161c52"))
+        .children(options.iter().enumerate().map(|(i, o)| {
+            row().key(format!("option-{i}")).role("button").label(o.as_str()).focusable(true).hit().w_full().h(36.0).px(10.0).gap(10.0).radius(9.0).items_center()
+                .on_press(move |_: &mut S| crate::dispatch(Cmd::Choose(i)))
+                .child(el().size(20.0, 20.0).radius(6.0).fill(soft()).center().child(text(format!("{}", i + 1)).font(t(11.0, 600.0)).color(ink2())))
+                .child(text(o.clone()).font(t(13.5, 500.0)).color(ink()).truncate())
+        }))
+}
+
 fn incoming_card<S: 'static>(i: &Incoming) -> El {
     let (seq, provider) = (i.seq, i.provider);
     let answer = |label: &'static str, a: Answer, dark: bool| {
@@ -224,6 +239,7 @@ pub fn overlay_el<S: 'static>(u: &Ui) -> El {
     let top: Option<El> = match (&u.incoming, &u.preview) {
         (Some(i), _) if u.phase == Phase::Incoming => Some(incoming_card::<S>(i)),
         (_, Some(p)) => Some(card::<S>(p)),
+        _ if u.phase == Phase::Asking && !u.options.is_empty() => Some(options_card::<S>(&u.options)),
         _ => None,
     };
     col().w_full().h_full().items_center().justify_end().gap(12.0).pb(24.0).children(top).child(pill(u))
@@ -454,6 +470,8 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     }),
     ("overlay-listening", |s| s.demo = Some(Ui { phase: Phase::Listening, text: "Abhinav ko tag karke bolo ki tumne mera kaam kiya?".into(), ..Ui::default() })),
     ("overlay-asking", |s| s.demo = Some(Ui { phase: Phase::Asking, text: "Kis group me bhejun?".into(), ..Ui::default() })),
+    ("overlay-choose", |s| s.demo = Some(Ui { phase: Phase::Asking, text: "Abhinav ko kis group me tag karun? Ya DM?".into(),
+        options: vec!["#acme-team".into(), "#devops".into(), "#release-war-room".into(), "DM".into()], ..Ui::default() })),
     ("overlay-preview", |s| s.demo = Some(Ui { phase: Phase::Asking, text: "Bhej doon?".into(), preview: Some(sample_preview("en", "Did you finish the task I gave you?")), ..Ui::default() })),
     ("overlay-urdu", |s| s.demo = Some(Ui { phase: Phase::Asking, text: "Bhej doon?".into(), preview: Some(sample_preview("ur", "تم نے میرا کام کیا؟")), ..Ui::default() })),
     ("overlay-sent", |s| s.demo = Some(Ui { phase: Phase::Sent, text: "Sent to #acme-team".into(), ..Ui::default() })),

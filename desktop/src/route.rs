@@ -1,7 +1,7 @@
 //! Deterministic routing: who, where, which language, yes/no. Runs in microseconds and never
 //! invents a channel the speaker didn't say, which a small LLM does.
 
-use crate::chat::{Channel, User};
+use crate::chat::User;
 use crate::trackers::Project;
 use std::time::Duration;
 
@@ -16,23 +16,72 @@ fn parts(name: &str) -> Vec<String> {
     norm(name).split_whitespace().filter(|p| p.len() >= 3 && !GENERIC.contains(p)).map(String::from).collect()
 }
 
-fn best<'a, T>(text: &str, items: &'a [T], name: impl Fn(&T) -> &str) -> Option<&'a T> {
+/// Every item that matches best (most name parts said). More than one means the speaker was
+/// ambiguous ("Abhinav" with two Abhinavs) and the app asks instead of guessing.
+pub fn top<'a, T>(text: &str, items: &'a [T], name: impl Fn(&T) -> &str) -> Vec<&'a T> {
     let t = norm(text);
-    items
-        .iter()
-        .map(|it| (parts(name(it)).iter().filter(|p| t.contains(&format!(" {p} "))).count(), it))
-        .filter(|(score, _)| *score > 0)
-        // ponytail: ties go to the first listed; ask "kaun sa?" when two people share a first name.
-        .fold(None, |acc: Option<(usize, &T)>, x| match acc { Some(a) if a.0 >= x.0 => Some(a), _ => Some(x) })
-        .map(|(_, it)| it)
+    let scored: Vec<(usize, &T)> = items.iter().map(|it| (parts(name(it)).iter().filter(|p| t.contains(&format!(" {p} "))).count(), it)).collect();
+    let max = scored.iter().map(|(s, _)| *s).max().unwrap_or(0);
+    if max == 0 {
+        return vec![];
+    }
+    scored.into_iter().filter(|(s, _)| *s == max).map(|(_, it)| it).collect()
 }
 
-pub fn channel<'a>(text: &str, channels: &'a [Channel]) -> Option<&'a Channel> {
+fn best<'a, T>(text: &str, items: &'a [T], name: impl Fn(&T) -> &str) -> Option<&'a T> {
+    top(text, items, name).into_iter().next()
+}
+
+#[cfg(test)]
+pub fn channel<'a>(text: &str, channels: &'a [crate::chat::Channel]) -> Option<&'a crate::chat::Channel> {
     best(text, channels, |c| &c.name)
 }
 
 pub fn user<'a>(text: &str, users: &'a [User]) -> Option<&'a User> {
     best(text, users, |u| &u.name)
+}
+
+
+/// "@all", "sabko", "everyone": tag the whole group.
+pub fn everyone(text: &str) -> bool {
+    let t = norm(text);
+    if has_phrase(&t, &["everyone", "everybody", "sabko", "sab ko", "sabhi ko", "sab log", "sab logo", "sab logon", "poori team", "puri team", "at channel", "at here"]) {
+        return true;
+    }
+    // "@all" reaches us as "all"; skip the everyday phrases that also contain it.
+    has_phrase(&t, &["all"]) && !has_phrase(&t, &["all right", "all good", "all the best", "all done", "all set", "at all"])
+}
+
+/// The answer to "kaun sa?": an option named ("Sharma", "acme"), "DM", or its place ("pehla",
+/// "second", "2"). None when the answer fits no option or more than one.
+pub fn pick(text: &str, labels: &[String]) -> Option<usize> {
+    let t = norm(text);
+    // a lone option ("DM karun?") also takes a plain yes
+    if labels.len() == 1 && reply(text) == Reply::Send {
+        return Some(0);
+    }
+    let named = top(text, labels, |l| l.as_str());
+    if named.len() == 1 {
+        return labels.iter().position(|l| std::ptr::eq(l, named[0]));
+    }
+    if direct(text) {
+        if let Some(i) = labels.iter().position(|l| l == "DM") {
+            return Some(i);
+        }
+    }
+    const PLACES: [&[&str]; 6] = [
+        &["1", "pehla", "pehle", "pahla", "pahle", "pehli", "first"],
+        &["2", "dusra", "dusre", "doosra", "doosre", "dusri", "second"],
+        &["3", "teesra", "teesre", "tisra", "tisre", "teesri", "third"],
+        &["4", "chautha", "chauthe", "chauthi", "fourth"],
+        &["5", "paanchva", "panchva", "paanchvi", "fifth"],
+        &["6", "chhatha", "chhathe", "sixth"],
+    ];
+    // Bare counting words ("do", "ek") are everyday Hindi, so they count only as a short answer.
+    const COUNTS: [&str; 6] = ["ek", "do", "teen", "char", "paanch", "chhe"];
+    let short = t.split_whitespace().count() <= 2;
+    let i = PLACES.iter().position(|ws| has_phrase(&t, ws)).or_else(|| short.then(|| COUNTS.iter().position(|w| has_phrase(&t, &[w]))).flatten())?;
+    (i < labels.len()).then_some(i)
 }
 
 pub fn language(text: &str) -> Option<&'static str> {
@@ -186,7 +235,7 @@ pub fn reply(text: &str) -> Reply {
 mod tests {
     use super::*;
 
-    fn ch(n: &str) -> Channel { Channel { id: n.into(), name: n.into() } }
+    fn ch(n: &str) -> crate::chat::Channel { crate::chat::Channel { id: n.into(), name: n.into() } }
     fn us(n: &str) -> User { User { id: n.into(), name: n.into(), email: String::new() } }
 
     #[test]
@@ -239,5 +288,37 @@ mod tests {
         assert_eq!(answer("abhi busy hoon"), Some(Answer::Busy));
         assert_eq!(answer("ho gaya deploy"), Some(Answer::Done));
         assert_eq!(answer("staging kaunsa"), None);
+    }
+
+    fn users<'a>(text: &str, people: &'a [User]) -> Vec<&'a User> {
+        top(text, people, |u| u.name.as_str())
+    }
+
+    #[test]
+    fn asks_when_unsure() {
+        let people = [us("Abhinav Sharma"), us("Abhinav Gupta"), us("Aman Verma")];
+        assert_eq!(users("Abhinav ko tag kardo", &people).len(), 2, "two Abhinavs: ask");
+        assert_eq!(users("Abhinav Gupta ko tag kardo", &people)[0].name, "Abhinav Gupta");
+        assert!(users("group me bhejo", &people).is_empty());
+
+        assert!(everyone("@all ko bolo standup 10 baje"));
+        assert!(everyone("sabko bata do ki deploy ho gaya"));
+        assert!(!everyone("devops channel me Aman ko bolo"));
+        assert!(!everyone("Abhinav ko bolo"));
+        assert!(everyone("devops channel me sabko bolo"));
+        assert!(!everyone("Aman ko bolo all good hai"));
+
+        let opts: Vec<String> = ["acme-team", "devops", "DM"].map(String::from).to_vec();
+        assert_eq!(pick("devops wala", &opts), Some(1));
+        assert_eq!(pick("pehla", &opts), Some(0));
+        assert_eq!(pick("second one", &opts), Some(1));
+        assert_eq!(pick("3", &opts), Some(2));
+        assert_eq!(pick("do", &opts), Some(1));
+        assert_eq!(pick("DM me bhejo", &opts), Some(2));
+        assert_eq!(pick("staging deploy kar do yaar", &opts), None, "a new request, not an answer");
+        assert_eq!(pick("paanchva", &opts), None);
+        let names: Vec<String> = ["Abhinav Sharma", "Abhinav Gupta"].map(String::from).to_vec();
+        assert_eq!(pick("Gupta", &names), Some(1));
+        assert_eq!(pick("Abhinav", &names), None, "still ambiguous");
     }
 }

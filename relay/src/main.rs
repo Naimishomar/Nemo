@@ -575,7 +575,7 @@ mod tests {
         o.forget(&state);
         assert!(o.begin("slack", &state).is_ok());
         let (url, _rx) = o.begin("discord", &"c".repeat(40)).unwrap();
-        assert!(url.contains("scope=identify+bot") && url.contains("permissions=68608") && url.contains("%2Foauth%2Fdiscord%2Fcallback"));
+        assert!(url.contains("scope=identify+bot") && url.contains("permissions=199680") && url.contains("%2Foauth%2Fdiscord%2Fcallback"));
     }
 
     #[tokio::test]
