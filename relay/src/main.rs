@@ -440,7 +440,10 @@ async fn main() -> Result<()> {
     let store = Store::r2(&env("R2_ACCOUNT_ID")?, &env("R2_BUCKET")?, &env("R2_ACCESS_KEY_ID")?, &env("R2_SECRET_ACCESS_KEY")?)?;
     let slack_oauth = Arc::new(oauth::SlackOAuth::new(env("SLACK_CLIENT_ID")?, env("SLACK_CLIENT_SECRET")?, &env("NEMO_PUBLIC_URL")?));
 
+    // HTTP/1.1 too, so the browser's OAuth redirect works behind proxies and tunnels (ngrok)
+    // that speak HTTP/1.1 to the upstream; gRPC still uses HTTP/2.
     let mut server = tonic::transport::Server::builder()
+        .accept_http1(true)
         .tcp_nodelay(true)
         .http2_keepalive_interval(Some(Duration::from_secs(20)));
     match (env("NEMO_TLS_CERT"), env("NEMO_TLS_KEY")) {
