@@ -1,0 +1,165 @@
+syntax = "proto3";
+package nemo.v1;
+
+// One long-lived bidirectional stream per device. The first ClientFrame must be Hello.
+service Relay {
+  rpc Session(stream ClientFrame) returns (stream ServerFrame);
+  // Connect an account from inside the app: the relay answers with the provider's sign-in URL,
+  // then, once the user approves in the browser, with the token. The relay never stores it;
+  // the app keeps it in the laptop's keychain.
+  rpc Link(LinkRequest) returns (stream LinkEvent);
+  // The handoff records the caller sent, owns or is the escalation contact for (last 30 days).
+  rpc Tasks(TasksRequest) returns (TaskList);
+}
+
+message TasksRequest { string slack_token = 1; }
+message TaskList { repeated Task tasks = 1; }
+
+message LinkRequest {
+  string provider = 1;  // "slack"
+  string state = 2;     // >= 32 random chars from the app; ties the browser callback to this call
+}
+
+message LinkEvent {
+  oneof kind {
+    string authorize_url = 1;
+    Account account = 2;
+  }
+}
+
+message Account {
+  string provider = 1;
+  string token = 2;
+  string user_id = 3;
+  string user_name = 4;
+  string team_id = 5;
+  string team_name = 6;
+}
+
+message ClientFrame {
+  oneof kind {
+    Hello hello = 1;
+    Post post = 2;
+    Ack ack = 3;
+  }
+}
+
+// The relay verifies the token with Slack once per connection; it is never stored.
+message Hello { string slack_token = 1; }
+
+message Post {
+  string client_id = 1;     // idempotency key from the sending device
+  repeated string to = 2;   // Slack user ids; to[0] owns the task
+  string channel = 3;       // the Slack channel it was also posted to
+  string text = 4;
+  string ticket_key = 5;    // "DEVOPS-12" when a tracker ticket was created or linked
+  string ticket_url = 6;
+  int64 follow_up_ms = 7;   // check for an acknowledgment after this long; 0 = no follow-up
+  string escalate_to = 8;   // Slack user id told when reminders go unanswered
+  string slack_channel_id = 9;
+  string slack_ts = 10;     // the Slack message, so reminders can go in its thread
+}
+
+enum AckKind {
+  ACK_UNSPECIFIED = 0;
+  DELIVERED = 1;  // reached the recipient's laptop
+  HEARD = 2;      // read aloud / seen
+  ACCEPTED = 3;
+  BUSY = 4;
+  DONE = 5;
+  REMINDED = 6;   // sent by the relay: the owner was reminded
+  ESCALATED = 7;  // sent by the relay: the escalation contact was told
+}
+
+message Ack {
+  uint64 seq = 1;
+  AckKind kind = 2;
+  string note = 3;
+}
+
+message ServerFrame {
+  oneof kind {
+    Welcome welcome = 1;
+    Delivery delivery = 2;
+    Receipt receipt = 3;
+    Posted posted = 4;
+  }
+}
+
+message Welcome { string user_id = 1; string name = 2; }
+message Posted { string client_id = 1; uint64 seq = 2; }
+
+message Delivery {
+  uint64 seq = 1;
+  string from = 2;
+  string from_name = 3;
+  string channel = 4;
+  string text = 5;
+  int64 at_ms = 6;
+  string ticket_key = 7;
+  string ticket_url = 8;
+  DeliveryKind kind = 9;
+}
+
+enum DeliveryKind {
+  DELIVERY_KIND_MESSAGE = 0;
+  DELIVERY_KIND_REMINDER = 1;
+  DELIVERY_KIND_ESCALATION = 2;
+}
+
+message Receipt {
+  uint64 seq = 1;   // the Delivery it acknowledges
+  string by = 2;
+  string by_name = 3;
+  AckKind kind = 4;
+  string note = 5;
+  int64 at_ms = 6;
+  Task task = 7;    // the record after this change, so the requester has full context
+}
+
+enum TaskState {
+  TASK_STATE_OPEN = 0;
+  TASK_STATE_ACCEPTED = 1;
+  TASK_STATE_BUSY = 2;
+  TASK_STATE_DONE = 3;
+}
+
+message Entry {
+  int64 at_ms = 1;
+  AckKind kind = 2;   // ACK_UNSPECIFIED = created
+  string by_name = 3;
+  string note = 4;
+}
+
+// The handoff record, one R2 object per message at tasks/{team}/{seq}.pb, deleted 30 days
+// after it was created.
+message Task {
+  uint64 seq = 1;
+  string team = 2;
+  string from = 3;
+  string from_name = 4;
+  repeated string to = 5;
+  string channel = 6;
+  string text = 7;
+  int64 created_ms = 8;
+  string ticket_key = 9;
+  string ticket_url = 10;
+  int64 follow_up_ms = 11;
+  string escalate_to = 12;
+  string slack_channel_id = 13;
+  string slack_ts = 14;
+  TaskState state = 15;
+  uint32 reminders = 16;
+  bool escalated = 17;
+  int64 next_check_ms = 18;   // 0 = nothing scheduled
+  repeated Entry history = 19;
+  string owner_name = 20;
+}
+
+// A frame waiting in R2 for a laptop that is offline: a delivery (deleted once the laptop
+// confirms it arrived) or a status update (deleted once handed over). Deleted after 30 days anyway.
+message Pending {
+  string team = 1;
+  string to = 2;
+  ServerFrame frame = 3;
+}

@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = ["desktop", "relay"]
+
+# Rune is pre-release: every Rune line pins the same git URL and rev (see Rune's README).
+[workspace.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "c30dda40464c04ee15d84c066e92b7f5ee2f7c92" }
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "c30dda40464c04ee15d84c066e92b7f5ee2f7c92" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "c30dda40464c04ee15d84c066e92b7f5ee2f7c92" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "c30dda40464c04ee15d84c066e92b7f5ee2f7c92" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "c30dda40464c04ee15d84c066e92b7f5ee2f7c92" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "c30dda40464c04ee15d84c066e92b7f5ee2f7c92" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "c30dda40464c04ee15d84c066e92b7f5ee2f7c92" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "c30dda40464c04ee15d84c066e92b7f5ee2f7c92" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "c30dda40464c04ee15d84c066e92b7f5ee2f7c92" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "c30dda40464c04ee15d84c066e92b7f5ee2f7c92" }
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "fat"
+codegen-units = 1

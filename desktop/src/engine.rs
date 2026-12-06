@@ -1,0 +1,978 @@
+//! Everything that isn't drawing: mic, speech-to-text, the local LLM, routing, Slack and the relay.
+//! The UI only sends it presses and commands; it pushes state back through the overlay handle.
+
+use crate::models::{self, Kind, Settings};
+use crate::route::Answer;
+use crate::trackers::{self, Project, Tracker};
+use crate::ui::{AppState, Cmd, HandoffRow, Incoming, Phase, Preview, Ui};
+use crate::{accounts, audio, config::Config, llm, pb, relay, route, slack, stt};
+use anyhow::{anyhow, Result};
+use rune::{AppHandle, OverlayHandle};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, RwLock as StdRwLock};
+use std::time::{Duration, Instant};
+use tokio::sync::{watch, Mutex as AsyncMutex, RwLock};
+
+pub fn lang_desc(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "en" => "English",
+        "hinglish" => "Hinglish (Hindi written in Latin script, naturally mixed with English)",
+        "hi" => "Hindi written in Devanagari script",
+        "ur" => "Urdu written in Urdu (Arabic) script",
+        _ => return None,
+    })
+}
+
+/// What the ticket part of a request resolved to.
+#[derive(Clone)]
+enum TicketPlan {
+    New { tracker: usize, project: Project },
+    Comment { tracker: usize, key: String },
+}
+
+struct Draft {
+    channel: Option<slack::Channel>, // None: a DM to the recipient
+    recipient: Option<slack::User>,
+    escalate: Option<slack::User>,
+    follow_up: Option<Duration>,
+    ticket: Option<TicketPlan>,
+    urgent: bool,
+    intent: String,
+    language: String,
+    message: String,
+}
+
+fn human(d: Duration) -> String {
+    let m = d.as_secs() / 60;
+    match m {
+        0..60 => format!("{m} min"),
+        60..1440 if m % 60 == 0 => format!("{}h", m / 60),
+        60..1440 => format!("{}h {}m", m / 60, m % 60),
+        _ => format!("{} day{}", m / 1440, if m >= 2880 { "s" } else { "" }),
+    }
+}
+
+impl Draft {
+    fn preview(&self, trackers: &[Arc<Tracker>]) -> Preview {
+        let ticket = self.ticket.as_ref().map(|t| match t {
+            TicketPlan::New { tracker, project } => {
+                let name = trackers.get(*tracker).map_or("", |t| trackers::title(t.creds.kind()));
+                format!("New {name} ticket in {}{}", project.key, if self.urgent { " · urgent" } else { "" })
+            }
+            TicketPlan::Comment { key, .. } => format!("Add to {key}"),
+        });
+        let follow_up = self.follow_up.map(|d| match &self.escalate {
+            Some(e) => format!("Check in {} · then {}", human(d), e.name),
+            None => format!("Check in {}", human(d)),
+        });
+        Preview {
+            channel: self.channel.as_ref().map_or_else(|| "DM".into(), |c| c.name.clone()),
+            recipient: self.recipient.as_ref().map(|u| u.name.clone()),
+            message: self.message.clone(),
+            language: self.language.clone(),
+            ticket,
+            follow_up,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Session {
+    turns: Vec<String>,
+    channel: Option<slack::Channel>,
+    direct: bool,
+    recipient: Option<slack::User>,
+    escalate: Option<slack::User>,
+    language: Option<String>,
+    ticket: Option<TicketPlan>,
+    draft: Option<Draft>,
+}
+
+impl Session {
+    fn idle(&self) -> bool {
+        self.turns.is_empty() && self.draft.is_none()
+    }
+}
+
+/// The two models, loaded and warm.
+struct Brain {
+    stt: Arc<stt::Stt>,
+    llm: llm::Llm,
+}
+
+enum Mic {
+    Start,
+    Stop,
+}
+
+pub struct Engine {
+    cfg: Config,
+    rt: tokio::runtime::Runtime,
+    ui: OverlayHandle<Ui>,
+    app: OnceLock<AppHandle<AppState>>,
+    brain: RwLock<Option<Brain>>,
+    slack: StdRwLock<Option<Arc<slack::Slack>>>,
+    /// the connected account's token, for the relay connection; None until the user connects
+    token: watch::Sender<Option<String>>,
+    session: AsyncMutex<Session>,
+    relay: relay::Relay,
+    mic: Mutex<mpsc::Sender<Mic>>,
+    settings: Mutex<Settings>,
+    trackers: StdRwLock<Vec<Arc<Tracker>>>,
+    me: StdRwLock<String>,
+    /// the task last shown to us, answerable by voice for a few minutes
+    last_incoming: Mutex<Option<(u64, Instant)>>,
+}
+
+/// How long "haan kar dunga" after a card still answers that card.
+const ANSWER_WINDOW: Duration = Duration::from_secs(180);
+
+impl Engine {
+    pub fn new(cfg: Config, ui: OverlayHandle<Ui>) -> Result<Arc<Self>> {
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().worker_threads(4).build()?;
+        let (mic_tx, mic_rx) = mpsc::channel();
+        let e = Arc::new(Self {
+            cfg,
+            rt,
+            ui,
+            app: OnceLock::new(),
+            brain: RwLock::new(None),
+            slack: StdRwLock::new(None),
+            token: watch::channel(None).0,
+            session: AsyncMutex::new(Session::default()),
+            relay: relay::Relay::default(),
+            mic: Mutex::new(mic_tx),
+            settings: Mutex::new(Settings::load()),
+            trackers: StdRwLock::new(vec![]),
+            me: StdRwLock::new(String::new()),
+            last_incoming: Mutex::new(None),
+        });
+        let me = e.clone();
+        std::thread::Builder::new().name("nemo-mic".into()).spawn(move || me.mic_worker(mic_rx))?;
+        Ok(e)
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.settings.lock().unwrap().clone()
+    }
+
+    /// Called once the window exists: connect services and load whatever models are already chosen.
+    pub fn start(self: &Arc<Self>, app: AppHandle<AppState>) {
+        let _ = self.app.set(app);
+        let me = self.clone();
+        self.rt.spawn(async move {
+            match tokio::task::spawn_blocking(accounts::load_slack).await {
+                Ok(Ok(Some(acc))) => {
+                    me.use_slack(acc).await;
+                    me.refresh_handoffs();
+                }
+                Ok(Ok(None)) => {}
+                Ok(Err(e)) => me.status(format!("Keychain: {e}")),
+                Err(e) => me.status(format!("Keychain: {e}")),
+            }
+        });
+        for kind in trackers::KINDS {
+            let me = self.clone();
+            self.rt.spawn(async move {
+                match tokio::task::spawn_blocking(move || accounts::load_tracker(kind)).await {
+                    Ok(Ok(Some(c))) => {
+                        if let Err(e) = me.use_tracker(c).await {
+                            me.status(format!("{}: {e:#}", trackers::title(kind)));
+                        }
+                    }
+                    Ok(Ok(None)) => {}
+                    Ok(Err(e)) => me.status(format!("Keychain: {e}")),
+                    Err(e) => me.status(format!("Keychain: {e}")),
+                }
+            });
+        }
+        let me = self.clone();
+        self.rt.spawn(async move {
+            let on = me.clone();
+            me.relay.run(me.cfg.relay_url.clone(), me.token.subscribe(), move |ev| on.inbound(ev)).await;
+        });
+        self.reload();
+        self.ui.show();
+    }
+
+    fn app_update(&self, f: impl FnOnce(&mut AppState) + Send + 'static) {
+        if let Some(a) = self.app.get() {
+            a.update(move |s, _| f(s));
+        }
+    }
+
+    fn slack(&self) -> Option<Arc<slack::Slack>> {
+        self.slack.read().unwrap().clone()
+    }
+
+    fn trackers(&self) -> Vec<Arc<Tracker>> {
+        self.trackers.read().unwrap().clone()
+    }
+
+    async fn use_tracker(&self, c: trackers::Creds) -> Result<()> {
+        let kind = c.kind();
+        let t = Arc::new(Tracker::connect(c).await?);
+        let label = t.label();
+        {
+            let mut all = self.trackers.write().unwrap();
+            all.retain(|x| x.creds.kind() != kind);
+            all.push(t);
+        }
+        self.app_update(move |s| {
+            s.trackers.insert(kind, label);
+        });
+        Ok(())
+    }
+
+    /// The tracker Connect form's Save button.
+    pub fn connect_tracker(self: &Arc<Self>, kind: &'static str, values: Vec<String>) {
+        let me = self.clone();
+        self.app_update(|s| s.form_busy = true);
+        self.rt.spawn(async move {
+            let r: Result<()> = async {
+                let c = trackers::Creds::from_form(kind, &values)?;
+                me.use_tracker(c.clone()).await?;
+                tokio::task::spawn_blocking(move || accounts::save_tracker(&c)).await??;
+                Ok(())
+            }
+            .await;
+            me.app_update(move |s| {
+                s.form_busy = false;
+                match r {
+                    Ok(()) => s.close_form(),
+                    Err(e) => s.form_error = Some(format!("{e:#}")),
+                }
+            });
+        });
+    }
+
+    pub fn disconnect_tracker(self: &Arc<Self>, kind: &'static str) {
+        let me = self.clone();
+        self.rt.spawn(async move {
+            if let Ok(Err(e)) = tokio::task::spawn_blocking(move || accounts::forget_tracker(kind)).await {
+                me.status(format!("Keychain: {e}"));
+            }
+            me.trackers.write().unwrap().retain(|t| t.creds.kind() != kind);
+            me.app_update(move |s| {
+                s.trackers.remove(kind);
+            });
+        });
+    }
+
+    /// Reloads the handoff list (last 30 days) from the relay into the window.
+    pub fn refresh_handoffs(self: &Arc<Self>) {
+        let (Some(token), Some(slack)) = (self.token.borrow().clone(), self.slack()) else { return };
+        let me = self.clone();
+        self.rt.spawn(async move {
+            match relay::tasks(&me.cfg.relay_url, &token).await {
+                Ok(tasks) => {
+                    let now = now_ms();
+                    let rows: Vec<HandoffRow> = tasks.iter().map(|t| handoff_row(t, &slack, now)).collect();
+                    me.app_update(move |s| s.handoffs = rows);
+                }
+                Err(e) => eprintln!("[nemo] handoffs: {e:#}"),
+            }
+        });
+    }
+
+    // ---- accounts -----------------------------------------------------------------------
+
+    async fn use_slack(&self, acc: accounts::SlackAccount) {
+        match slack::Slack::load(&acc.token).await {
+            Ok(s) => {
+                eprintln!("[nemo] slack: {} channels, {} people", s.channels.len(), s.users.len());
+                *self.slack.write().unwrap() = Some(Arc::new(s));
+                *self.me.write().unwrap() = acc.user_name.clone();
+                self.token.send_replace(Some(acc.token.clone()));
+                let label = acc.label();
+                self.app_update(move |s| s.slack = Some(label));
+            }
+            Err(e) => self.status(format!("Slack: {e}. Connect again from Accounts.")),
+        }
+    }
+
+    /// The Connect button: browser sign-in through the relay, token into the keychain.
+    pub fn connect_slack(self: &Arc<Self>) {
+        let me = self.clone();
+        self.app_update(|s| s.connecting = true);
+        self.rt.spawn(async move {
+            let r: Result<()> = async {
+                let mut raw = [0u8; 24];
+                getrandom::fill(&mut raw).map_err(|e| anyhow!("random: {e}"))?;
+                let state: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+                let app = me.app.get().cloned();
+                let a = relay::link(&me.cfg.relay_url, "slack", &state, move |url| {
+                    if let Some(app) = app {
+                        app.update(move |_, tx| {
+                            if let Err(e) = tx.open_url(&url) {
+                                eprintln!("[nemo] open browser: {e:?}");
+                            }
+                        });
+                    }
+                })
+                .await?;
+                let acc = accounts::SlackAccount { token: a.token, user_id: a.user_id, user_name: a.user_name, team_id: a.team_id, team_name: a.team_name };
+                let saved = acc.clone();
+                tokio::task::spawn_blocking(move || accounts::save_slack(&saved)).await??;
+                me.use_slack(acc).await;
+                me.refresh_handoffs();
+                Ok(())
+            }
+            .await;
+            if let Err(e) = r {
+                me.status(format!("Slack not connected: {e:#}"));
+            }
+            me.app_update(|s| s.connecting = false);
+            me.reload();
+        });
+    }
+
+    pub fn disconnect_slack(self: &Arc<Self>) {
+        let me = self.clone();
+        self.rt.spawn(async move {
+            if let Ok(Err(e)) = tokio::task::spawn_blocking(accounts::forget_slack).await {
+                me.status(format!("Keychain: {e}"));
+            }
+            *me.slack.write().unwrap() = None;
+            me.token.send_replace(None);
+            me.app_update(|s| s.slack = None);
+            me.reload();
+        });
+    }
+
+    fn status(&self, text: String) {
+        eprintln!("[nemo] {text}");
+        self.app_update(move |s| s.status = text);
+    }
+
+    fn show(&self, phase: Phase, text: impl Into<String>, preview: Option<Preview>) {
+        let text = text.into();
+        self.ui.update(move |u, _| {
+            u.phase = phase;
+            u.text = text;
+            u.preview = preview;
+            u.incoming = None;
+        });
+    }
+
+    fn ask(&self, text: &str, preview: Option<Preview>) {
+        self.show(Phase::Asking, text, preview);
+        say(text);
+    }
+
+    // ---- models -------------------------------------------------------------------------
+
+    pub fn download(self: &Arc<Self>, id: &'static str) {
+        let Some(m) = models::get(id) else { return };
+        let me = self.clone();
+        self.app_update(move |s| { s.progress.insert(id, 0.0); });
+        self.rt.spawn(async move {
+            let mut last = 0u64;
+            let me2 = me.clone();
+            let r = models::download(m, move |done| {
+                // a UI update per 0.5% is plenty
+                if done - last > m.bytes / 200 || done == m.bytes {
+                    last = done;
+                    let f = done as f32 / m.bytes as f32;
+                    me2.app_update(move |s| { s.progress.insert(id, f); });
+                }
+            })
+            .await;
+            me.app_update(move |s| { s.progress.remove(id); });
+            match r {
+                Ok(()) => {
+                    if me.settings().selected(m.kind).is_none() {
+                        me.select(id);
+                    } else {
+                        me.app_update(|_| {});
+                    }
+                }
+                Err(e) => me.status(format!("Download failed: {e:#}")),
+            }
+        });
+    }
+
+    pub fn select(self: &Arc<Self>, id: &'static str) {
+        let Some(m) = models::get(id) else { return };
+        {
+            let mut s = self.settings.lock().unwrap();
+            match m.kind {
+                Kind::Stt => s.stt = Some(id.into()),
+                Kind::Llm => s.llm = Some(id.into()),
+            }
+            if let Err(e) = s.save() {
+                eprintln!("[nemo] settings not saved: {e}");
+            }
+            let snapshot = s.clone();
+            self.app_update(move |a| a.settings = snapshot);
+        }
+        self.reload();
+    }
+
+    /// (Re)loads the chosen models off the UI thread. The old brain keeps serving until the new one is warm.
+    fn reload(self: &Arc<Self>) {
+        let s = self.settings();
+        let (Some(sm), Some(lm)) = (s.selected(Kind::Stt), s.selected(Kind::Llm)) else {
+            return self.status("Pick a voice model and an AI model to start".into());
+        };
+        if !sm.installed() || !lm.installed() {
+            return self.status("Download the chosen models to start".into());
+        }
+        let me = self.clone();
+        self.rt.spawn(async move {
+            me.status(format!("Loading {} + {}…", sm.name, lm.name));
+            let t = Instant::now();
+            if let Some(old) = me.brain.write().await.take() {
+                old.llm.kill();
+            }
+            let (path, lang) = (sm.path().to_string_lossy().into_owned(), s.stt_lang.clone());
+            let stt = tokio::task::spawn_blocking(move || stt::Stt::load(&path, &lang)).await;
+            let llm = llm::Llm::start(&me.cfg.llama_server, &lm.path().to_string_lossy(), me.cfg.llm_port).await;
+            match (stt, llm) {
+                (Ok(Ok(stt)), Ok(llm)) => {
+                    *me.brain.write().await = Some(Brain { stt: Arc::new(stt), llm });
+                    me.status(format!("Ready in {:.1}s · hold {} and speak", t.elapsed().as_secs_f32(), s.hotkey));
+                    me.app_update(|s| s.ready = true);
+                }
+                (stt, llm) => {
+                    let err = match (stt, llm) {
+                        (Ok(Err(e)), _) => e.to_string(),
+                        (Err(e), _) => e.to_string(),
+                        (_, Err(e)) => e.to_string(),
+                        _ => unreachable!(),
+                    };
+                    me.status(format!("Could not load models: {err}"));
+                }
+            }
+        });
+    }
+
+    pub fn shutdown(&self) {
+        if let Ok(mut b) = self.brain.try_write() {
+            if let Some(b) = b.take() {
+                b.llm.kill();
+            }
+        }
+    }
+
+    // ---- voice --------------------------------------------------------------------------
+
+    /// Hotkey down. Runs on the UI thread: show the pill now, open the mic on the mic thread.
+    pub fn press(&self) {
+        let t = Instant::now();
+        let preview = self.session.try_lock().ok().and_then(|s| s.draft.as_ref().map(|d| d.preview(&self.trackers())));
+        self.show(Phase::Listening, "", preview);
+        let _ = self.mic.lock().unwrap().send(Mic::Start);
+        eprintln!("[nemo] hotkey→pill {:?}", t.elapsed());
+    }
+
+    pub fn release(&self) {
+        let _ = self.mic.lock().unwrap().send(Mic::Stop);
+    }
+
+    fn mic_worker(self: Arc<Self>, rx: mpsc::Receiver<Mic>) {
+        let mut rec = audio::Recorder::default();
+        for cmd in rx {
+            match cmd {
+                Mic::Start => {
+                    if let Err(e) = rec.start() {
+                        self.show(Phase::Error, e.to_string(), None);
+                    }
+                }
+                Mic::Stop if rec.is_recording() => {
+                    let audio = rec.stop();
+                    let me = self.clone();
+                    self.rt.spawn(async move {
+                        if let Err(e) = me.handle_audio(audio).await {
+                            eprintln!("[nemo] error: {e:#}");
+                            me.show(Phase::Error, e.to_string(), None);
+                            *me.session.lock().await = Session::default();
+                            tokio::time::sleep(Duration::from_millis(2500)).await;
+                            me.show(Phase::Idle, "", None);
+                        }
+                    });
+                }
+                Mic::Stop => {}
+            }
+        }
+    }
+
+    async fn handle_audio(self: &Arc<Self>, audio: Vec<f32>) -> Result<()> {
+        let preview = self.session.lock().await.draft.as_ref().map(|d| d.preview(&self.trackers()));
+        if audio.len() < 16_000 * 3 / 10 {
+            // under 0.3s: an accidental tap, go back to where we were
+            return Ok(match preview {
+                Some(p) => self.show(Phase::Preview, "Bhej doon?", Some(p)),
+                None => self.show(Phase::Idle, "", None),
+            });
+        }
+        let brain = self.brain.read().await;
+        let Some(brain) = brain.as_ref() else {
+            self.show(Phase::Error, "Models abhi load nahi hue, settings dekho", None);
+            if let Some(a) = self.app.get() {
+                a.open();
+            }
+            return Ok(());
+        };
+        if self.slack().is_none() {
+            if let Some(a) = self.app.get() {
+                a.open();
+            }
+            return Err(anyhow!("Pehle Slack connect karo"));
+        }
+        self.show(Phase::Thinking, "", preview.clone());
+
+        let t = Instant::now();
+        let stt = brain.stt.clone();
+        let text = tokio::task::spawn_blocking(move || stt.transcribe(&audio)).await??;
+        eprintln!("[nemo] stt {:?}: {text:?}", t.elapsed());
+        if text.is_empty() {
+            self.ask("Sunai nahi diya, dobara bolo", preview);
+            return Ok(());
+        }
+        self.show(Phase::Thinking, text.clone(), preview);
+
+        let t = Instant::now();
+        let r = self.process(&brain.llm, text).await;
+        eprintln!("[nemo] route+llm {:?}", t.elapsed());
+        r
+    }
+
+    async fn process(self: &Arc<Self>, llm: &llm::Llm, text: String) -> Result<()> {
+        let slack = self.slack().ok_or_else(|| anyhow!("Pehle Slack connect karo"))?;
+        let trackers = self.trackers();
+        let mut s = self.session.lock().await;
+
+        // A short answer right after a task card answers that task.
+        if s.idle() {
+            if let Some(a) = route::answer(&text) {
+                let recent = self.last_incoming.lock().unwrap().filter(|(_, at)| at.elapsed() < ANSWER_WINDOW).map(|(seq, _)| seq);
+                if let Some(seq) = recent {
+                    drop(s);
+                    self.answer(seq, a, &text).await;
+                    return Ok(());
+                }
+            }
+        }
+
+        if let Some(d) = s.draft.as_mut() {
+            match route::reply(&text) {
+                route::Reply::Send => {
+                    drop(s);
+                    return self.send().await;
+                }
+                route::Reply::Cancel => {
+                    *s = Session::default();
+                    self.show(Phase::Idle, "", None);
+                    return Ok(());
+                }
+                route::Reply::Other => {
+                    if let Some(l) = route::language(&text) {
+                        d.language = l.to_string();
+                        d.message = translate(llm, &d.intent, &d.language).await?;
+                        let p = d.preview(&trackers);
+                        drop(s);
+                        self.ask("Bhej doon?", Some(p));
+                        return Ok(());
+                    }
+                    s.draft = None; // a correction: re-read the whole conversation below
+                }
+            }
+        }
+
+        s.turns.push(text);
+        let said = s.turns.join("\n");
+        // Routing is deterministic and runs before any model call, so a missing answer costs no model time.
+        let (head, tail) = route::split_escalation(&said);
+        if let Some(c) = route::channel(&head, &slack.channels) {
+            s.channel = Some(c.clone());
+        }
+        s.direct |= route::direct(&said);
+        if let Some(u) = route::user(&head, &slack.users) {
+            s.recipient = Some(u.clone());
+        }
+        if let Some(u) = tail.as_deref().and_then(|t| route::user(t, &slack.users)) {
+            s.escalate = Some(u.clone());
+        }
+        if let Some(l) = route::language(&said) {
+            s.language = Some(l.to_string());
+        }
+
+        // Ticket: an existing key wins, else a new ticket when asked for one.
+        let named = route::tracker_named(&said);
+        let usable: Vec<(usize, &Arc<Tracker>)> = trackers.iter().enumerate().filter(|(_, t)| named.is_none_or(|n| t.creds.kind() == n)).collect();
+        for (i, t) in &usable {
+            let keys: Vec<&str> = t.projects.iter().map(|p| p.key.as_str()).collect();
+            if let Some(key) = route::ticket_key(&said, &keys) {
+                s.ticket = Some(TicketPlan::Comment { tracker: *i, key });
+            }
+        }
+        if s.ticket.is_none() && route::wants_ticket(&said) {
+            if trackers.is_empty() {
+                *s = Session::default();
+                if let Some(a) = self.app.get() {
+                    a.open();
+                }
+                return Err(anyhow!("Pehle Plane, Jira ya Linear connect karo"));
+            }
+            match usable.iter().find_map(|(i, t)| route::project(&said, &t.projects).map(|p| (*i, p.clone()))) {
+                Some((tracker, project)) => s.ticket = Some(TicketPlan::New { tracker, project }),
+                None => {
+                    self.ask("Kis project me ticket banau?", None);
+                    return Ok(());
+                }
+            }
+        }
+
+        if s.channel.is_none() && !s.direct {
+            self.ask(if s.recipient.is_some() { "Kis group me bhejun? Ya DM?" } else { "Kis group me bhejun?" }, None);
+            return Ok(());
+        }
+        if s.channel.is_none() && s.recipient.is_none() {
+            self.ask("Kisko bhejna hai?", None);
+            return Ok(());
+        }
+        let Some(intent) = extract(llm, &said).await? else {
+            self.ask("Kya bolna hai?", None);
+            return Ok(());
+        };
+        let language = s.language.clone().unwrap_or_else(|| self.settings().default_lang);
+        let message = translate(llm, &intent, &language).await?;
+        // A follow-up needs an owner; an escalation contact implies hourly checks if no time was said.
+        let follow_up = s.recipient.as_ref().and(route::follow_up(&said).or(s.escalate.as_ref().map(|_| Duration::from_secs(3600))));
+        let d = Draft {
+            channel: s.channel.clone(),
+            recipient: s.recipient.clone(),
+            escalate: s.escalate.clone().filter(|_| follow_up.is_some()),
+            follow_up,
+            ticket: s.ticket.clone(),
+            urgent: route::urgent(&said),
+            intent,
+            language,
+            message,
+        };
+        let p = d.preview(&trackers);
+        s.draft = Some(d);
+        drop(s);
+        self.ask("Bhej doon?", Some(p));
+        Ok(())
+    }
+
+    async fn send(self: &Arc<Self>) -> Result<()> {
+        let slack = self.slack().ok_or_else(|| anyhow!("Pehle Slack connect karo"))?;
+        let mut s = self.session.lock().await;
+        let d = s.draft.take().ok_or_else(|| anyhow!("nothing to send"))?;
+        let me = self.me.read().unwrap().clone();
+        self.show(Phase::Thinking, "Bhej raha hoon…", Some(d.preview(&self.trackers())));
+
+        let ticket = match &d.ticket {
+            None => None,
+            Some(plan) => {
+                let trackers = self.trackers();
+                let body = format!("{}\n\nRequested by {me} via Nemo", d.intent);
+                Some(match plan {
+                    TicketPlan::Comment { tracker, key } => trackers[*tracker].comment(key, &body).await?,
+                    TicketPlan::New { tracker, project } => {
+                        let t = &trackers[*tracker];
+                        let assignee = match d.recipient.as_ref().map(|u| u.email.as_str()).filter(|e| !e.is_empty()) {
+                            Some(email) => t.user_by_email(email).await?,
+                            None => None,
+                        };
+                        let brain = self.brain.read().await;
+                        let title = match brain.as_ref() {
+                            Some(b) => b.llm.chat(TITLE_PROMPT, &[], &d.intent).await?,
+                            None => d.intent.clone(),
+                        };
+                        t.create(project, title.trim().trim_matches('"'), &body, assignee.as_deref(), d.urgent).await?
+                    }
+                })
+            }
+        };
+
+        let mut text = match &d.recipient {
+            Some(u) => format!("<@{}> {}", u.id, d.message),
+            None => d.message.clone(),
+        };
+        if let Some(t) = &ticket {
+            text.push_str(&format!("\n<{}|{}>", t.url, t.key));
+        }
+        let target = match (&d.channel, &d.recipient) {
+            (Some(c), _) => c.id.clone(),
+            (None, Some(u)) => u.id.clone(),
+            (None, None) => unreachable!("process() asks for a channel or a person"),
+        };
+        let (slack_channel_id, slack_ts) = slack.post(&target, &text, None).await?;
+        let client_id = format!("{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos());
+        // Every message goes into the handoff record (R2, 30 days), tagged or not.
+        self.relay.post(pb::Post {
+            client_id,
+            to: d.recipient.iter().map(|u| u.id.clone()).collect(),
+            channel: d.channel.as_ref().map_or_else(|| "DM".into(), |c| c.name.clone()),
+            text: d.message.clone(),
+            ticket_key: ticket.as_ref().map(|t| t.key.clone()).unwrap_or_default(),
+            ticket_url: ticket.as_ref().map(|t| t.url.clone()).unwrap_or_default(),
+            follow_up_ms: d.follow_up.map_or(0, |f| f.as_millis() as i64),
+            escalate_to: d.escalate.as_ref().map(|u| u.id.clone()).unwrap_or_default(),
+            slack_channel_id,
+            slack_ts,
+        });
+        *s = Session::default();
+        drop(s);
+        let place = d.channel.as_ref().map_or_else(|| format!("{} (DM)", d.recipient.as_ref().map_or("", |u| u.name.as_str())), |c| format!("#{}", c.name));
+        let sent = match &ticket {
+            Some(t) => format!("Sent to {place} · {}", t.key),
+            None => format!("Sent to {place}"),
+        };
+        self.show(Phase::Sent, sent, None);
+        let me = self.clone();
+        self.rt.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            me.refresh_handoffs();
+        });
+        tokio::time::sleep(Duration::from_millis(1600)).await;
+        if self.session.lock().await.idle() {
+            self.show(Phase::Idle, "", None);
+        }
+        Ok(())
+    }
+
+    /// The owner's answer to a task, by button or voice.
+    async fn answer(self: &Arc<Self>, seq: u64, a: Answer, note: &str) {
+        let (kind, said) = match a {
+            Answer::Accept => (pb::AckKind::Accepted, "Accept kar diya"),
+            Answer::Busy => (pb::AckKind::Busy, "Bata diya ki busy ho"),
+            Answer::Done => (pb::AckKind::Done, "Done mark kar diya"),
+        };
+        self.relay.ack(seq, kind, note);
+        *self.last_incoming.lock().unwrap() = None;
+        self.show(Phase::Sent, said, None);
+        let me = self.clone();
+        self.rt.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(1600)).await;
+            if me.session.lock().await.idle() {
+                me.show(Phase::Idle, "", None);
+            }
+            me.refresh_handoffs();
+        });
+    }
+
+    /// Clicks on the overlay card.
+    pub fn command(self: &Arc<Self>, cmd: Cmd) {
+        let me = self.clone();
+        self.rt.spawn(async move {
+            let r = match cmd {
+                Cmd::Send => me.send().await,
+                Cmd::Cancel => {
+                    *me.session.lock().await = Session::default();
+                    me.show(Phase::Idle, "", None);
+                    Ok(())
+                }
+                Cmd::Language(l) => me.set_language(l).await,
+                Cmd::Answer(seq, a) => {
+                    me.answer(seq, a, "").await;
+                    Ok(())
+                }
+            };
+            if let Err(e) = r {
+                me.show(Phase::Error, e.to_string(), None);
+            }
+        });
+    }
+
+    async fn set_language(&self, language: &'static str) -> Result<()> {
+        let brain = self.brain.read().await;
+        let brain = brain.as_ref().ok_or_else(|| anyhow!("models not loaded"))?;
+        let mut s = self.session.lock().await;
+        let Some(d) = s.draft.as_mut() else { return Ok(()) };
+        d.language = language.into();
+        let trackers = self.trackers();
+        self.show(Phase::Thinking, "", Some(d.preview(&trackers)));
+        d.message = translate(&brain.llm, &d.intent, &d.language).await?;
+        self.show(Phase::Preview, "Bhej doon?", Some(d.preview(&trackers)));
+        Ok(())
+    }
+
+    // ---- relay --------------------------------------------------------------------------
+
+    /// Someone sent us a message, reminder or escalation through Nemo: show it, read it aloud,
+    /// tell them it landed. Receipts tell us what happened to what we sent.
+    fn inbound(self: &Arc<Self>, ev: relay::Inbound) {
+        match ev {
+            relay::Inbound::Delivery(d) => {
+                self.relay.ack(d.seq, pb::AckKind::Delivered, "");
+                let kind = pb::DeliveryKind::try_from(d.kind).unwrap_or(pb::DeliveryKind::Message);
+                let answerable = kind != pb::DeliveryKind::Escalation;
+                if answerable {
+                    *self.last_incoming.lock().unwrap() = Some((d.seq, Instant::now()));
+                }
+                let (label, line) = match kind {
+                    pb::DeliveryKind::Reminder => ("Reminder", format!("Yaad dila raha hoon, {} ka kaam: {}", d.from_name, d.text)),
+                    pb::DeliveryKind::Escalation => ("Escalation", format!("{} ka kaam abhi tak accept nahi hua: {}", d.from_name, d.text)),
+                    pb::DeliveryKind::Message => ("", format!("{} ne kaha: {}", d.from_name, d.text)),
+                };
+                let inc = Incoming {
+                    seq: d.seq,
+                    label: label.into(),
+                    from: d.from_name.clone(),
+                    channel: d.channel.clone(),
+                    text: d.text.clone(),
+                    ticket: Some(d.ticket_key.clone()).filter(|k| !k.is_empty()),
+                    answerable,
+                };
+                self.ui.update(move |u, _| {
+                    u.phase = Phase::Incoming;
+                    u.incoming = Some(inc);
+                });
+                let (me, seq) = (self.clone(), d.seq);
+                std::thread::spawn(move || {
+                    if std::process::Command::new("say").arg(&line).status().map_or(false, |s| s.success()) {
+                        me.relay.ack(seq, pb::AckKind::Heard, "");
+                    }
+                    // Leave the card up long enough to press Accept / Busy / Done.
+                    std::thread::sleep(Duration::from_secs(if answerable { 12 } else { 3 }));
+                    let still = me.last_incoming.lock().unwrap().is_some_and(|(s, _)| s == seq) || !answerable;
+                    if still && me.session.try_lock().map_or(false, |s| s.idle()) {
+                        me.show(Phase::Idle, "", None);
+                    }
+                });
+            }
+            relay::Inbound::Receipt(r) => {
+                let me = self.clone();
+                self.rt.spawn(async move {
+                    if let Err(e) = me.receipt(r).await {
+                        eprintln!("[nemo] receipt: {e:#}");
+                    }
+                    me.refresh_handoffs();
+                });
+            }
+        }
+    }
+
+    async fn receipt(self: &Arc<Self>, r: pb::Receipt) -> Result<()> {
+        let Some(slack) = self.slack() else { return Ok(()) };
+        let task = r.task.unwrap_or_default();
+        let by = if r.by_name.is_empty() { slack.name(&r.by) } else { r.by_name.clone() };
+        let note = if r.note.is_empty() { String::new() } else { format!(": {}", r.note) };
+        let thread = (!task.slack_ts.is_empty()).then_some(task.slack_ts.as_str());
+        let (line, speak) = match pb::AckKind::try_from(r.kind) {
+            Ok(pb::AckKind::Delivered) => (format!("{by} tak pahunch gaya"), false),
+            Ok(pb::AckKind::Heard) => (format!("{by} ne sun liya"), false),
+            Ok(pb::AckKind::Accepted) => (format!("{by} ne accept kiya{note}"), true),
+            Ok(pb::AckKind::Busy) => (format!("{by} abhi busy hai{note}"), true),
+            Ok(pb::AckKind::Done) => (format!("{by}: kaam ho gaya{note}"), true),
+            Ok(pb::AckKind::Reminded) => {
+                // The reminder also goes in the Slack thread, for owners who don't run Nemo.
+                if let Some(ts) = thread {
+                    slack.post(&task.slack_channel_id, &format!("<@{}> Reminder: {}", r.by, task.text), Some(ts)).await?;
+                }
+                (format!("{by} ko yaad dilaya"), false)
+            }
+            Ok(pb::AckKind::Escalated) => {
+                if let Some(ts) = thread {
+                    let owners: Vec<String> = task.to.iter().map(|u| slack.name(u)).collect();
+                    slack.post(&task.slack_channel_id, &format!("<@{}> {} ne abhi tak jawab nahi diya: {}", r.by, owners.join(", "), task.text), Some(ts)).await?;
+                }
+                (format!("{by} ko escalate kiya"), true)
+            }
+            _ => return Ok(()),
+        };
+        if self.session.lock().await.idle() {
+            self.show(Phase::Sent, line.clone(), None);
+            if speak {
+                say(&line);
+            }
+            tokio::time::sleep(Duration::from_millis(2200)).await;
+            if self.session.lock().await.idle() {
+                self.show(Phase::Idle, "", None);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64
+}
+
+fn ago(now: i64, at: i64) -> String {
+    let m = (now - at).max(0) / 60_000;
+    match m {
+        0 => "just now".into(),
+        1..60 => format!("{m}m ago"),
+        60..1440 => format!("{}h ago", m / 60),
+        _ => format!("{}d ago", m / 1440),
+    }
+}
+
+fn handoff_row(t: &pb::Task, slack: &slack::Slack, now: i64) -> HandoffRow {
+    let state = match pb::TaskState::try_from(t.state) {
+        _ if t.escalated && t.state == pb::TaskState::Open as i32 => "Escalated",
+        Ok(pb::TaskState::Accepted) => "Accepted",
+        Ok(pb::TaskState::Busy) => "Busy",
+        Ok(pb::TaskState::Done) => "Done",
+        _ if t.to.is_empty() => "Sent",
+        _ => "Open",
+    };
+    let to: Vec<String> = t.to.iter().map(|u| slack.name(u)).collect();
+    let history = t
+        .history
+        .iter()
+        .map(|e| {
+            let what = match pb::AckKind::try_from(e.kind) {
+                Ok(pb::AckKind::Delivered) => "delivered to",
+                Ok(pb::AckKind::Heard) => "heard by",
+                Ok(pb::AckKind::Accepted) => "accepted by",
+                Ok(pb::AckKind::Busy) => "busy:",
+                Ok(pb::AckKind::Done) => "done by",
+                Ok(pb::AckKind::Reminded) => "reminder sent",
+                Ok(pb::AckKind::Escalated) => "escalated",
+                _ => "sent by",
+            };
+            let who = if e.by_name == "Nemo" { String::new() } else { format!(" {}", e.by_name) };
+            let note = if e.note.is_empty() { String::new() } else { format!(" · \"{}\"", e.note) };
+            format!("{} · {what}{who}{note}", ago(now, e.at_ms))
+        })
+        .collect();
+    HandoffRow {
+        seq: t.seq,
+        text: t.text.clone(),
+        meta: format!("{} → {} · #{} · {}", t.from_name, if to.is_empty() { "channel".into() } else { to.join(", ") }, t.channel, ago(now, t.created_ms)),
+        state: state.into(),
+        ticket: Some((t.ticket_key.clone(), t.ticket_url.clone())).filter(|(k, _)| !k.is_empty()),
+        history,
+    }
+}
+
+// ponytail: macOS `say`; swap for a cross-platform TTS with the Windows/Linux builds.
+fn say(text: &str) {
+    let _ = std::process::Command::new("say").arg(text).spawn();
+}
+
+const TITLE_PROMPT: &str = "Write a short ticket title in English (at most 8 words) for this request. No quotes, no trailing period. Output only the title.";
+
+const EXTRACT_PROMPT: &str = "Extract the message content from a spoken instruction. Remove routing words (tag karke, bolo, \
+bhejo, group me, which language, ticket bana do, follow-up times, who to escalate to). Fix obvious speech-recognition typos. Keep the speaker's language. Rewrite reported speech \
+(\"bolo ki tumne...\") as the direct message. If there is no message content, output NONE. Output only the message.";
+const EXTRACT_SHOTS: &[(&str, &str)] = &[
+    ("Priya ko bolo ki kal ki meeting cancel hai, general group me", "Kal ki meeting cancel hai."),
+    ("devops group me jaao", "NONE"),
+    ("tell Rahul in the backend channel to review my PR, in English", "Please review my PR."),
+    ("Aman ko bolo staging deploy kar de, 2 ghante me check karna, nahi kare to Rahul ko batana, devops me ticket bana do", "Staging deploy kar do."),
+];
+
+/// The message in the speaker's own language, routing words removed. None if nothing was said yet.
+async fn extract(llm: &llm::Llm, said: &str) -> Result<Option<String>> {
+    let out = llm.chat(EXTRACT_PROMPT, EXTRACT_SHOTS, said).await?;
+    Ok(Some(out).filter(|o| !o.is_empty() && !o.eq_ignore_ascii_case("none")))
+}
+
+async fn translate(llm: &llm::Llm, intent: &str, language: &str) -> Result<String> {
+    // Speakers mostly talk Hinglish; skip a model round-trip when it is already Roman-script.
+    if language == "hinglish" && intent.is_ascii() {
+        return Ok(intent.to_string());
+    }
+    let system = format!(
+        "Rewrite this workplace chat message in {}. Same meaning, same length, nothing added. Output only the message.",
+        lang_desc(language).unwrap()
+    );
+    llm.chat(&system, &[], intent).await
+}

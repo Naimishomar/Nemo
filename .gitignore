@@ -1,0 +1,24 @@
+# build output
+target/
+
+# secrets and local config: only the *.example files are committed
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.crt
+credentials*.json
+secrets*
+
+# downloaded models and local data
+*.gguf
+*.bin
+models/
+data/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/

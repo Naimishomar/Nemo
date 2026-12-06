@@ -1,0 +1,482 @@
+//! Views. The overlay is the Wispr-style pill + preview card at the bottom of the screen;
+//! the window is where the user picks and downloads models.
+
+use crate::models::{self, Kind, Model, Settings};
+use crate::route::Answer;
+use crate::trackers;
+use rune::{Color, Cx, El, TextEdit, TextStyle, col, el, row, text, text_input};
+use std::collections::HashMap;
+
+// ---- state ------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub enum Phase {
+    #[default]
+    Idle,
+    Listening,
+    Thinking,
+    Asking,
+    Preview,
+    Sent,
+    Incoming,
+    Error,
+}
+
+#[derive(Clone, Debug)]
+pub struct Preview {
+    pub channel: String,
+    pub recipient: Option<String>,
+    pub message: String,
+    pub language: String,
+    /// "New Jira ticket in DEVOPS" / "Add to DEVOPS-12"
+    pub ticket: Option<String>,
+    /// "Check in 2h · then Rahul Verma"
+    pub follow_up: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Incoming {
+    pub seq: u64,
+    /// "", "Reminder" or "Escalation"
+    pub label: String,
+    pub from: String,
+    pub channel: String,
+    pub text: String,
+    pub ticket: Option<String>,
+    /// escalations are for information; only the owner answers
+    pub answerable: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Cmd {
+    Send,
+    Cancel,
+    Language(&'static str),
+    Answer(u64, Answer),
+}
+
+/// One handoff record in the window's list.
+#[derive(Clone, Debug)]
+pub struct HandoffRow {
+    pub seq: u64,
+    pub text: String,
+    pub meta: String,
+    pub state: String,
+    pub ticket: Option<(String, String)>,
+    pub history: Vec<String>,
+}
+
+/// Overlay state, written by the engine through `OverlayHandle::update`.
+#[derive(Clone, Default, Debug)]
+pub struct Ui {
+    pub phase: Phase,
+    pub text: String,
+    pub preview: Option<Preview>,
+    pub incoming: Option<Incoming>,
+}
+
+/// Settings window state.
+pub struct AppState {
+    pub ram_gb: u32,
+    /// "Riya · Acme" when Slack is connected
+    pub slack: Option<String>,
+    pub connecting: bool,
+    /// tracker kind -> "workspace · 4 projects" when connected
+    pub trackers: HashMap<&'static str, String>,
+    /// the tracker whose Connect form is open
+    pub form: Option<&'static str>,
+    pub form_edits: Vec<TextEdit>,
+    pub form_error: Option<String>,
+    pub form_busy: bool,
+    pub handoffs: Vec<HandoffRow>,
+    pub expanded: Option<u64>,
+    pub settings: Settings,
+    pub progress: HashMap<&'static str, f32>,
+    pub status: String,
+    pub ready: bool,
+    /// Headless scenes render an overlay state here, since headless runs don't draw overlays.
+    pub demo: Option<Ui>,
+}
+
+impl AppState {
+    pub fn close_form(&mut self) {
+        self.form = None;
+        self.form_error = None;
+        self.form_edits = vec![TextEdit::default(), TextEdit::default(), TextEdit::default()];
+    }
+}
+
+// ---- palette (same as the demo) ---------------------------------------------------------
+
+/// sRGB "#rrggbb" / "#rrggbbaa" to Rune's linear Color.
+fn c(hex: &str) -> Color {
+    rune::color::hex(hex).expect("valid hex")
+}
+fn ink() -> Color { c("#16181d") }
+fn ink2() -> Color { c("#5b616e") }
+fn ink3() -> Color { c("#9aa0ab") }
+fn accent() -> Color { c("#ff6a3d") }
+fn accent_soft() -> Color { c("#fff0ea") }
+fn accent_ink() -> Color { c("#c94a1f") }
+fn pill_bg() -> Color { c("#121316") }
+fn ok() -> Color { c("#1f9d63") }
+fn soft() -> Color { c("#f3f4f6") }
+fn line() -> Color { c("#e6e7eb") }
+
+fn t(size: f32, weight: f32) -> TextStyle {
+    TextStyle::new(size, weight)
+}
+
+const LANGS: [(&str, &str); 4] = [("en", "English"), ("hinglish", "Hinglish"), ("hi", "हिंदी"), ("ur", "اردو")];
+
+// ---- overlay ----------------------------------------------------------------------------
+
+fn wave(color: Color) -> El {
+    // ponytail: static bars; drive heights from the mic level via Live<f32> once the pill feels flat.
+    row().h(20.0).gap(2.5).items_center().children([5.0, 12.0, 18.0, 10.0, 16.0, 7.0, 13.0].map(|h| el().w(3.0).h(h).radius(1.5).fill(color)))
+}
+
+fn chip(label: String, bg: Color, fg: Color) -> El {
+    row().h(24.0).px(10.0).radius(12.0).fill(bg).items_center().gap(6.0).child(text(label).font(t(12.0, 500.0)).color(fg))
+}
+
+fn card<S: 'static>(p: &Preview) -> El {
+    let to = row().gap(8.0).items_center()
+        .child(text("To").font(t(12.0, 400.0)).color(ink2()))
+        .child(chip(format!("#{}", p.channel), soft(), ink()))
+        .children(p.recipient.iter().map(|r| chip(format!("@{r}"), accent_soft(), accent_ink())));
+    // The tag is shown once, in the To row; Slack puts it in front of the message when sent.
+    let msg = text(p.message.clone()).key("message").w_full().font(t(16.0, 400.0)).color(ink());
+    let meta: Vec<El> = [(&p.ticket, "ticket", "▣"), (&p.follow_up, "follow-up", "◷")]
+        .into_iter()
+        .filter_map(|(v, k, icon)| v.as_ref().map(|v| row().key(k).gap(5.0).items_center()
+            .child(text(icon).font(t(11.0, 500.0)).color(accent_ink()))
+            .child(text(v.clone()).font(t(12.0, 500.0)).color(ink2()))))
+        .collect();
+    let meta = (!meta.is_empty()).then(|| row().key("meta").gap(14.0).items_center().children(meta));
+    let langs = row().padding(2.0).gap(2.0).radius(8.0).fill(soft()).children(LANGS.map(|(code, label)| {
+        let on = p.language == code;
+        let b = el().key(format!("lang-{code}")).role("button").label(label).hit().px(9.0).py(4.0).radius(6.0)
+            .on_press(move |_: &mut S| crate::dispatch(Cmd::Language(code)))
+            .child(text(label).font(t(11.5, if on { 600.0 } else { 400.0 })).color(if on { ink() } else { ink2() }));
+        if on { b.fill(Color::WHITE).shadow(1.0, 2.0, c("#00000014")) } else { b }
+    }));
+    let send = row().key("send").role("button").label("Send").hit().h(30.0).px(13.0).gap(7.0).radius(8.0).fill(ink()).items_center()
+        .on_press(|_: &mut S| crate::dispatch(Cmd::Send))
+        .child(text("Send").font(t(12.5, 600.0)).color(Color::WHITE))
+        .child(el().px(5.0).radius(5.0).fill(c("#ffffff29")).child(text("⏎").font(t(11.0, 500.0)).color(Color::WHITE)));
+    col().key("card").hit().w(430.0).px(18.0).pt(16.0).pb(14.0).gap(12.0).radius(14.0).fill(Color::WHITE)
+        .border(1.0, c("#14161c14")).shadow(24.0, 60.0, c("#14161c52"))
+        .child(to).children(meta).child(msg)
+        .child(row().w_full().justify_between().items_center().child(langs).child(send))
+}
+
+fn incoming_card<S: 'static>(i: &Incoming) -> El {
+    let seq = i.seq;
+    let answer = |label: &'static str, a: Answer, dark: bool| {
+        row().key(format!("answer-{label}")).role("button").label(label).hit().h(28.0).px(12.0).radius(8.0).items_center()
+            .fill(if dark { ink() } else { soft() })
+            .on_press(move |_: &mut S| crate::dispatch(Cmd::Answer(seq, a)))
+            .child(text(label).font(t(12.0, 600.0)).color(if dark { Color::WHITE } else { ink() }))
+    };
+    let answers = i.answerable.then(|| row().key("answers").pt(8.0).gap(6.0)
+        .child(answer("Accept", Answer::Accept, true))
+        .child(answer("Busy", Answer::Busy, false))
+        .child(answer("Done", Answer::Done, false)));
+    let tag = (!i.label.is_empty()).then(|| chip(i.label.clone(), accent_soft(), accent_ink()).h(18.0).px(7.0));
+    let ticket = i.ticket.as_ref().map(|k| chip(k.clone(), soft(), ink2()).h(18.0).px(7.0));
+    col().key("incoming").hit().w(370.0).padding(14.0).gap(4.0).radius(16.0).fill(c("#ffffffee"))
+        .border(1.0, c("#14161c14")).shadow(20.0, 50.0, c("#14161c59"))
+        .child(row().gap(7.0).items_center()
+            .child(el().size(16.0, 16.0).radius(5.0).fill(pill_bg()).center().child(el().size(6.0, 6.0).radius(3.0).fill(accent())))
+            .child(text("Nemo").font(t(11.0, 400.0)).color(ink3()))
+            .children(tag).children(ticket))
+        .child(text(format!("{} · #{}", i.from, i.channel)).font(t(13.0, 600.0)).color(ink()))
+        .child(text(i.text.clone()).font(t(13.0, 400.0)).color(ink()))
+        .child(row().pt(5.0).gap(8.0).items_center().child(wave(accent()).h(14.0)).child(text("Reading it aloud").font(t(11.5, 400.0)).color(ink2())))
+        .children(answers)
+}
+
+fn pill(u: &Ui) -> El {
+    if u.phase == Phase::Idle || u.phase == Phase::Incoming {
+        return el().key("pill").size(64.0, 12.0).radius(6.0).fill(c("#2a2c31")).motion(rune::tok::motion::SNAPPY);
+    }
+    let (lead, color) = match u.phase {
+        Phase::Listening => (Some(wave(Color::WHITE)), Color::WHITE),
+        Phase::Asking | Phase::Preview => (Some(wave(accent())), accent()),
+        Phase::Thinking => (Some(el().size(14.0, 14.0).radius(7.0).border(2.0, c("#ffffff55"))), Color::WHITE),
+        Phase::Sent => (Some(el().size(18.0, 18.0).radius(9.0).fill(ok()).center().child(text("✓").font(t(11.0, 700.0)).color(Color::WHITE))), Color::WHITE),
+        Phase::Error => (None, c("#ff8a8a")),
+        Phase::Idle | Phase::Incoming => unreachable!(),
+    };
+    let ring = matches!(u.phase, Phase::Asking | Phase::Preview);
+    let p = row().key("pill").h(44.0).pl(14.0).pr(18.0).gap(12.0).radius(22.0).fill(pill_bg()).items_center()
+        .shadow(10.0, 30.0, c("#00000073")).motion(rune::tok::motion::SNAPPY)
+        .children(lead)
+        .child(text(u.text.clone()).key("pill-text").font(t(14.0, 500.0)).color(color).truncate());
+    if ring { p.border(1.5, accent()) } else { p }
+}
+
+pub fn overlay_el<S: 'static>(u: &Ui) -> El {
+    let top: Option<El> = match (&u.incoming, &u.preview) {
+        (Some(i), _) if u.phase == Phase::Incoming => Some(incoming_card::<S>(i)),
+        (_, Some(p)) => Some(card::<S>(p)),
+        _ => None,
+    };
+    col().w_full().h_full().items_center().justify_end().gap(12.0).pb(24.0).children(top).child(pill(u))
+}
+
+pub fn overlay_view(u: &Ui, _: &mut Cx<Ui>) -> El {
+    overlay_el::<Ui>(u)
+}
+
+// ---- settings window --------------------------------------------------------------------
+
+fn model_row(s: &AppState, m: &'static Model) -> El {
+    let selected = s.settings.selected(m.kind).is_some_and(|x| x.id == m.id);
+    let installed = m.installed();
+    let recommended = models::recommended(m.kind, s.ram_gb).id == m.id;
+    let fits = s.ram_gb >= m.min_ram_gb;
+    let gb = m.bytes as f32 / 1e9;
+
+    let mut title = row().gap(8.0).items_center().child(text(m.name).font(t(14.0, 600.0)).color(ink()));
+    if recommended {
+        title = title.child(chip("Recommended".into(), accent_soft(), accent_ink()).h(20.0).px(8.0));
+    }
+    let info = col().grow(1.0).shrink().gap(3.0)
+        .child(title)
+        .child(text(format!("{} · {gb:.1} GB · {} GB+ RAM", m.note, m.min_ram_gb)).font(t(12.0, 400.0)).color(ink2()).truncate());
+
+    let button = |label: &str, dark: bool| {
+        row().h(30.0).px(14.0).radius(8.0).items_center().role("button").label(label).focusable(true)
+            .fill(if dark { ink() } else { soft() })
+            .child(text(label.to_string()).font(t(12.5, 600.0)).color(if dark { Color::WHITE } else { ink() }))
+    };
+    let id = m.id;
+    let action = if let Some(f) = s.progress.get(m.id) {
+        col().w(96.0).gap(5.0).items_end()
+            .child(text(format!("{:.0}%", f * 100.0)).key(format!("pct-{id}")).font(t(12.0, 600.0).features("'tnum' 1")).color(ink()))
+            .child(el().w(96.0).h(4.0).radius(2.0).fill(line()).child(el().w(96.0 * f).h(4.0).radius(2.0).fill(accent())))
+    } else if installed && selected {
+        chip("In use".into(), c("#e8f6ef"), ok()).h(30.0)
+    } else if installed {
+        button("Use", false).key(format!("use-{id}")).on_press(move |_: &mut AppState| crate::with_engine(|e| e.select(id)))
+    } else if !fits {
+        text(format!("Needs {} GB", m.min_ram_gb)).font(t(12.0, 500.0)).color(ink3())
+    } else {
+        button("Download", true).key(format!("dl-{id}")).on_press(move |_: &mut AppState| crate::with_engine(|e| e.download(id)))
+    };
+
+    row().key(format!("model-{id}")).w_full().px(14.0).py(12.0).gap(12.0).radius(10.0).items_center()
+        .fill(if selected { c("#fffaf7") } else { Color::WHITE })
+        .border(1.0, if selected { c("#ffd9c9") } else { line() })
+        .child(info).child(action)
+}
+
+fn section(s: &AppState, title: &str, sub: &str, kind: Kind) -> El {
+    col().w_full().gap(8.0)
+        .child(col().gap(2.0).pb(2.0)
+            .child(text(title.to_string()).font(t(13.0, 650.0)).color(ink()))
+            .child(text(sub.to_string()).font(t(12.0, 400.0)).color(ink2())))
+        .children(models::CATALOG.iter().filter(|m| m.kind == kind).map(|m| model_row(s, m)))
+}
+
+fn account_row(name: &str, sub: String, action: El, key: &str) -> El {
+    row().key(format!("acct-{key}")).w_full().px(14.0).py(12.0).gap(12.0).radius(10.0).items_center().fill(Color::WHITE).border(1.0, line())
+        .child(col().grow(1.0).shrink().gap(3.0)
+            .child(text(name.to_string()).font(t(14.0, 600.0)).color(ink()))
+            .child(text(sub).font(t(12.0, 400.0)).color(ink2()).truncate()))
+        .child(action)
+}
+
+fn accounts(s: &AppState) -> El {
+    let btn = |label: &str, dark: bool| {
+        row().h(30.0).px(14.0).radius(8.0).items_center().role("button").label(label).focusable(true)
+            .fill(if dark { ink() } else { soft() })
+            .child(text(label.to_string()).font(t(12.5, 600.0)).color(if dark { Color::WHITE } else { ink() }))
+    };
+    let slack = match (&s.slack, s.connecting) {
+        (_, true) => account_row("Slack", "Finish signing in in your browser…".into(), text("Waiting…").font(t(12.0, 500.0)).color(ink3()), "slack"),
+        (Some(who), _) => account_row("Slack", format!("Connected as {who}"),
+            btn("Disconnect", false).key("slack-disconnect").on_press(|_: &mut AppState| crate::with_engine(|e| e.disconnect_slack())), "slack"),
+        (None, _) => account_row("Slack", "Send to channels, tag people".into(),
+            btn("Connect", true).key("slack-connect").on_press(|_: &mut AppState| crate::with_engine(|e| e.connect_slack())), "slack"),
+    };
+    let soon = |name: &str, key: &str| account_row(name, "Coming soon".into(), chip("Soon".into(), soft(), ink3()), key);
+    let tracker_rows = trackers::KINDS.map(|kind| {
+        let name = trackers::title(kind);
+        let r = match (s.trackers.get(kind), s.form == Some(kind)) {
+            (Some(label), _) => account_row(name, format!("Connected · {label}"),
+                btn("Disconnect", false).key(format!("{kind}-disconnect")).on_press(move |_: &mut AppState| crate::with_engine(|e| e.disconnect_tracker(kind))), kind),
+            (None, true) => account_row(name, "Create tickets, add to existing ones".into(),
+                btn("Cancel", false).key(format!("{kind}-cancel")).on_press(|s: &mut AppState| s.close_form()), kind),
+            (None, false) => account_row(name, "Create tickets, add to existing ones".into(),
+                btn("Connect", true).key(format!("{kind}-connect")).on_press(move |s: &mut AppState| { s.close_form(); s.form = Some(kind); }), kind),
+        };
+        let form = (s.form == Some(kind) && !s.trackers.contains_key(kind)).then(|| tracker_form(s, kind));
+        col().w_full().gap(6.0).child(r).children(form)
+    });
+    col().w_full().gap(8.0)
+        .child(col().gap(2.0).pb(2.0)
+            .child(text("Accounts").font(t(13.0, 650.0)).color(ink()))
+            .child(text("Sign-in stays on this laptop's keychain. We never store it.").font(t(12.0, 400.0)).color(ink2())))
+        .child(slack)
+        .children(tracker_rows)
+        .child(soon("Google Chat", "gchat"))
+        .child(soon("Microsoft Teams", "teams"))
+        .child(soon("Discord", "discord"))
+}
+
+fn tracker_form(s: &AppState, kind: &'static str) -> El {
+    let fields = trackers::fields(kind);
+    let inputs = fields.iter().enumerate().map(|(i, (label, hint, secret))| {
+        let mut f = text_input(&s.form_edits[i], t(13.0, 400.0)).key(format!("{kind}-field-{i}")).label(*label).single_line().w_full()
+            .color(ink()).placeholder(*hint, ink3()).caret(ink(), c("#ff6a3d40"))
+            .on_edit(move |s: &mut AppState| &mut s.form_edits[i]);
+        if *secret {
+            f = f.secure();
+        }
+        col().w_full().gap(4.0)
+            .child(text(label.to_string()).font(t(11.5, 500.0)).color(ink2()))
+            .child(el().w_full().px(10.0).py(7.0).radius(7.0).fill(Color::WHITE).border(1.0, line()).child(f))
+    });
+    let n = fields.len();
+    let save = row().key(format!("{kind}-save")).h(30.0).px(14.0).radius(8.0).items_center().role("button").label("Save").focusable(true)
+        .fill(if s.form_busy { ink3() } else { ink() })
+        .child(text(if s.form_busy { "Checking…" } else { "Save" }).font(t(12.5, 600.0)).color(Color::WHITE))
+        .on_press(move |s: &mut AppState| {
+            if !s.form_busy {
+                let values: Vec<String> = s.form_edits[..n].iter().map(|e| e.text.clone()).collect();
+                crate::with_engine(|e| e.connect_tracker(kind, values));
+            }
+        });
+    let err = s.form_error.as_ref().map(|e| text(e.clone()).key("form-error").font(t(12.0, 400.0)).color(c("#c23b3b")));
+    col().key(format!("{kind}-form")).w_full().padding(14.0).gap(10.0).radius(10.0).fill(soft())
+        .children(inputs)
+        .children(err)
+        .child(row().w_full().justify_between().items_center()
+            .child(text("Saved in this laptop's keychain only").font(t(11.5, 400.0)).color(ink3()))
+            .child(save))
+}
+
+fn state_colors(state: &str) -> (Color, Color) {
+    match state {
+        "Accepted" | "Done" => (c("#e8f6ef"), ok()),
+        "Busy" => (c("#fff6e0"), c("#a86b00")),
+        "Escalated" => (c("#fdecec"), c("#c23b3b")),
+        "Open" => (accent_soft(), accent_ink()),
+        _ => (soft(), ink2()),
+    }
+}
+
+fn handoffs(s: &AppState) -> El {
+    let rows = s.handoffs.iter().take(30).map(|h| {
+        let seq = h.seq;
+        let open = s.expanded == Some(seq);
+        let (bg, fg) = state_colors(&h.state);
+        let ticket = h.ticket.clone().map(|(key, url)| {
+            row().key(format!("ticket-{seq}")).role("link").label(key.clone()).h(22.0).px(8.0).radius(6.0).items_center().fill(soft())
+                .on_press_tx(move |_: &mut AppState, tx| { let _ = tx.open_url(&url); })
+                .child(text(key).font(t(11.5, 600.0)).color(ink()))
+        });
+        let history = open.then(|| col().key(format!("history-{seq}")).pt(6.0).gap(3.0)
+            .children(h.history.iter().map(|l| text(l.clone()).font(t(11.5, 400.0)).color(ink2()))));
+        col().key(format!("handoff-{seq}")).w_full().px(14.0).py(11.0).gap(4.0).radius(10.0).fill(Color::WHITE).border(1.0, line())
+            .role("button").label(h.text.clone()).focusable(true)
+            .on_press(move |s: &mut AppState| s.expanded = if s.expanded == Some(seq) { None } else { Some(seq) })
+            .child(row().w_full().gap(10.0).items_center()
+                .child(text(h.text.clone()).grow(1.0).shrink().font(t(13.5, 500.0)).color(ink()).truncate())
+                .children(ticket)
+                .child(chip(h.state.clone(), bg, fg).h(22.0).px(8.0)))
+            .child(text(h.meta.clone()).font(t(11.5, 400.0)).color(ink3()).truncate())
+            .children(history)
+    });
+    let empty = s.handoffs.is_empty().then(|| text("Nothing yet. Hold the hotkey and give someone a task.").font(t(12.0, 400.0)).color(ink3()));
+    col().w_full().gap(8.0)
+        .child(row().w_full().justify_between().items_end().pb(2.0)
+            .child(col().gap(2.0)
+                .child(text("Handoffs").font(t(13.0, 650.0)).color(ink()))
+                .child(text("Who was asked what, and what happened. Kept 30 days.").font(t(12.0, 400.0)).color(ink2())))
+            .child(row().key("refresh").role("button").label("Refresh").focusable(true).h(26.0).px(10.0).radius(7.0).items_center().fill(soft())
+                .on_press(|_: &mut AppState| crate::with_engine(|e| e.refresh_handoffs()))
+                .child(text("Refresh").font(t(12.0, 500.0)).color(ink()))))
+        .children(empty)
+        .children(rows)
+}
+
+pub fn app_view(s: &AppState, _: &mut Cx<AppState>) -> El {
+    if let Some(u) = &s.demo {
+        return el().w_full().h_full().fill(c("#eef1f5")).child(overlay_el::<AppState>(u));
+    }
+    let logo = el().size(36.0, 36.0).radius(9.0).fill(pill_bg()).center()
+        .child(row().gap(3.0).items_center().children([8.0, 16.0, 12.0, 6.0].map(|h| el().w(3.0).h(h).radius(1.5).fill(accent()))));
+    let header = row().gap(12.0).items_center().child(logo)
+        .child(col().gap(2.0).shrink()
+            .child(text("Nemo").font(t(18.0, 700.0)).color(ink()))
+            .child(text(s.status.clone()).key("status").font(t(12.0, 400.0)).color(if s.ready { ok() } else { ink2() }).truncate()));
+    let body = col().w_full().gap(22.0)
+        .child(handoffs(s))
+        .child(accounts(s))
+        .child(section(s, "Voice to text", "Runs on this laptop. Your voice never leaves it.", Kind::Stt))
+        .child(section(s, "AI model", "Writes and translates your message, locally.", Kind::Llm));
+    col().w_full().h_full().fill(c("#fafafb"))
+        .child(col().w_full().px(24.0).pt(22.0).pb(14.0).child(header))
+        .child(el().w_full().h(1.0).fill(line()))
+        .child(col().key("models").w_full().grow(1.0).min_h(0.0).scroll(rune::ScrollSpec { stick_bottom: false })
+            .child(col().w_full().px(24.0).py(18.0).child(body)))
+        .child(row().w_full().px(24.0).py(12.0).justify_between().items_center()
+            .child(text(format!("This laptop: {} GB RAM", s.ram_gb)).font(t(12.0, 400.0)).color(ink3()))
+            .child(text("Close this window; Nemo keeps running").font(t(12.0, 400.0)).color(ink3())))
+}
+
+// ---- headless scenes ----------------------------------------------------------------------
+
+fn sample_preview(lang: &str, msg: &str) -> Preview {
+    Preview { channel: "acme-team".into(), recipient: Some("Abhinav Sharma".into()), message: msg.into(), language: lang.into(), ticket: None, follow_up: None }
+}
+
+pub const SCENES: &[(&str, fn(&mut AppState))] = &[
+    ("connected", |s| {
+        s.slack = Some("riya · Acme".into());
+        s.status = "Ready in 3.2s · hold alt+space and speak".into();
+        s.ready = true;
+    }),
+    ("downloading", |s| {
+        s.progress.insert("qwen3-4b", 0.42);
+        s.status = "Pick a voice model and an AI model to start".into();
+    }),
+    ("overlay-listening", |s| s.demo = Some(Ui { phase: Phase::Listening, text: "Abhinav ko tag karke bolo ki tumne mera kaam kiya?".into(), ..Ui::default() })),
+    ("overlay-asking", |s| s.demo = Some(Ui { phase: Phase::Asking, text: "Kis group me bhejun?".into(), ..Ui::default() })),
+    ("overlay-preview", |s| s.demo = Some(Ui { phase: Phase::Asking, text: "Bhej doon?".into(), preview: Some(sample_preview("en", "Did you finish the task I gave you?")), ..Ui::default() })),
+    ("overlay-urdu", |s| s.demo = Some(Ui { phase: Phase::Asking, text: "Bhej doon?".into(), preview: Some(sample_preview("ur", "تم نے میرا کام کیا؟")), ..Ui::default() })),
+    ("overlay-sent", |s| s.demo = Some(Ui { phase: Phase::Sent, text: "Sent to #acme-team".into(), ..Ui::default() })),
+    ("overlay-incoming", |s| s.demo = Some(Ui { phase: Phase::Incoming, incoming: Some(Incoming { seq: 1, label: String::new(), from: "Riya".into(), channel: "acme-team".into(), text: "Did you finish the task I gave you?".into(), ticket: None, answerable: true }), ..Ui::default() })),
+    ("overlay-reminder", |s| s.demo = Some(Ui { phase: Phase::Incoming, incoming: Some(Incoming { seq: 2, label: "Reminder".into(), from: "Riya".into(), channel: "devops".into(), text: "Staging deploy kar do.".into(), ticket: Some("DEVOPS-12".into()), answerable: true }), ..Ui::default() })),
+    ("overlay-ticket", |s| s.demo = Some(Ui { phase: Phase::Asking, text: "Bhej doon?".into(), preview: Some(Preview {
+        channel: "devops".into(), recipient: Some("Aman Gupta".into()), message: "Staging deploy kar do.".into(), language: "hinglish".into(),
+        ticket: Some("New Jira ticket in DEVOPS".into()), follow_up: Some("Check in 2h · then Rahul Verma".into()),
+    }), ..Ui::default() })),
+    ("handoffs", |s| {
+        s.slack = Some("riya · Acme".into());
+        s.trackers.insert("jira", "acme.atlassian.net · 6 projects".into());
+        s.status = "Ready in 3.2s · hold alt+space and speak".into();
+        s.ready = true;
+        let row = |seq: u64, text: &str, meta: &str, state: &str, ticket: Option<&str>| HandoffRow {
+            seq, text: text.into(), meta: meta.into(), state: state.into(),
+            ticket: ticket.map(|k| (k.into(), String::new())),
+            history: vec!["2h ago · sent by riya".into(), "2h ago · delivered to Aman Gupta".into(), "1h ago · reminder sent".into(), "40m ago · accepted by Aman Gupta · \"5 baje tak\"".into()],
+        };
+        s.handoffs = vec![
+            row(3, "Staging deploy kar do.", "riya → Aman Gupta · #devops · 2h ago", "Accepted", Some("DEVOPS-12")),
+            row(2, "Did you finish the task I gave you?", "riya → Abhinav Sharma · #acme-team · 5h ago", "Escalated", None),
+            row(1, "Kal ki meeting 11 baje hai.", "riya → channel · #general · 1d ago", "Sent", None),
+        ];
+        s.expanded = Some(3);
+    }),
+    ("connect-jira", |s| {
+        s.slack = Some("riya · Acme".into());
+        s.form = Some("jira");
+        s.form_edits[0] = TextEdit::new("acme.atlassian.net");
+        s.form_error = Some("Jira rejected these details: Jira 401 Unauthorized".into());
+    }),
+];

@@ -1,0 +1,23 @@
+[package]
+name = "nemo-relay"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tonic = { version = "0.14", features = ["tls-ring"] }
+tonic-prost = "0.14"
+prost = "0.14"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }
+tokio-stream = "0.1"
+rusty-s3 = "0.12"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde_json = "1"
+dotenvy = "0.15"
+anyhow = "1"
+axum = "0.8"
+serde = { version = "1", features = ["derive"] }
+
+[build-dependencies]
+tonic-prost-build = "0.14"
+
+
