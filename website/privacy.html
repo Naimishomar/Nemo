@@ -5,63 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Privacy · Nemo</title>
 <meta name="description" content="What Nemo stores, where, and for how long.">
+<meta property="og:title" content="Privacy · Nemo">
 <meta name="theme-color" content="#0d0d0d">
-<link rel="icon" href="assets/nemo-icon.svg">
+<link rel="icon" href="/nemo-icon.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&family=Noto+Nastaliq+Urdu&display=swap" rel="stylesheet">
 </head>
 <body>
-
-<header class="nav" id="nav"><div class="wrap">
-  <a class="brand" href="index.html"><img src="assets/nemo-icon.svg" alt="">nemo</a>
-  <ul>
-    <li><a href="index.html#how">How it works</a></li>
-    <li><a href="index.html#features">Features</a></li>
-    <li><a href="privacy.html">Privacy</a></li>
-    <li><a href="index.html#faq">FAQ</a></li>
-  </ul>
-  <div class="right"><a class="btn primary sm" href="download.html">Download</a></div>
-</div></header>
-
-<main class="page"><div class="wrap">
-  <div class="prose">
-    <div class="kicker">Privacy</div>
-    <h1>Your voice stays yours.</h1>
-    <p class="lead">Nemo is built so the most personal part, what you say out loud, never leaves your Mac. Here is everything else: what is stored, where, and for how long.</p>
-  </div>
-
-  <h2 class="serif" id="stored" style="font-size:clamp(34px,4vw,52px);margin-top:90px">What is stored, and where</h2>
-  <table class="table">
-    <tr><th>What</th><th>Where</th><th>How long</th></tr>
-    <tr><td>Your voice and the transcript</td><td>Your Mac's memory only</td><td>Until the message is processed</td></tr>
-    <tr><td>Slack, Teams, Google Chat and Discord sign-ins</td><td>Your Mac's Keychain</td><td>Until you press Disconnect</td></tr>
-    <tr><td>Jira, Linear and Plane API keys</td><td>Your Mac's Keychain</td><td>Until you press Disconnect</td></tr>
-    <tr><td>Model choice, hotkey, language</td><td>A settings file on your Mac</td><td>Until you change them</td></tr>
-    <tr><td>Handoff record: message, owner, channel, ticket, history</td><td>Nemo's relay, in object storage</td><td>30 days from creation, then deleted</td></tr>
-    <tr><td>A message waiting for an offline laptop</td><td>Nemo's relay, in object storage</td><td>Until delivered, at most 30 days</td></tr>
-    <tr><td>The message you sent</td><td>Your chat app and tracker</td><td>Their own retention rules</td></tr>
-  </table>
-
-  <div class="prose">
-    <h2 class="serif">Why the relay keeps a record</h2>
-    <p>Follow-ups, reminders and escalation need to happen while laptops are closed. The relay keeps the handoff record so it can remind the owner, tell you when they answer, and escalate when they don't. It is deleted after 30 days.</p>
-    <h2 class="serif">What the relay never keeps</h2>
-    <p>Your audio, your transcripts and your sign-in tokens. When your Mac connects, the relay checks your token with Slack, Microsoft, Google or Discord to confirm who you are, and does not store it.</p>
-    <h2 class="serif">Check it yourself</h2>
-    <p>Nemo is open source. The storage code, the retention sweep and the relay are on <a href="https://github.com/Naimishomar/Nemo" style="color:var(--coral2)">GitHub</a>.</p>
-  </div>
-</div></main>
-
-<footer><div class="wrap">
-  <div class="fgrid">
-    <div><a class="brand" href="index.html"><img src="assets/nemo-icon.svg" alt="">nemo</a><p class="blurb">Voice-first handoffs for teams. Say it once; it lands, and it gets done.</p></div>
-    <div><h4>Product</h4><ul><li><a href="download.html">Download</a></li><li><a href="index.html#how">How it works</a></li><li><a href="index.html#features">Features</a></li><li><a href="index.html#works">Integrations</a></li></ul></div>
-    <div><h4>Resources</h4><ul><li><a href="https://github.com/Naimishomar/Nemo">GitHub</a></li><li><a href="https://github.com/Naimishomar/Nemo/blob/main/docs/HLD.md">Architecture</a></li><li><a href="https://github.com/Naimishomar/Nemo/releases">Releases</a></li><li><a href="index.html#faq">FAQ</a></li></ul></div>
-    <div><h4>Trust</h4><ul><li><a href="privacy.html">Privacy</a></li><li><a href="privacy.html#stored">What we store</a></li><li><a href="https://github.com/Naimishomar/Nemo/issues">Report an issue</a></li></ul></div>
-  </div>
-  <div class="legal" style="margin-top:56px"><span>© <span class="yr">2026</span> Nemo</span><span>Made for teams who'd rather say it.</span></div>
-</div></footer>
-<script src="site.js"></script>
+<div id="root"></div>
+<script type="module" src="/src/entries/privacy.jsx"></script>
 </body>
 </html>
