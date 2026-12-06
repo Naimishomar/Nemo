@@ -54,7 +54,7 @@ export default function Features() {
             <p>Say <b>haan</b> to send, <b>ruko</b> to cancel, or <b>English me bhejna</b> to switch the language first.</p>
           </Row>
           <Row flip kicker="Tickets" title="The ticket opens itself." vis={
-            <div className="w-full max-w-[380px] rounded-[14px] bg-white px-[18px] py-4 text-ink shadow-[0_24px_60px_rgba(0,0,0,.35)]">
+            <div className="w-full max-w-[380px] rounded-[14px] bg-white px-[18px] py-4 text-ink shadow-[var(--pop)]">
               <div className="flex items-center gap-2 text-xs font-semibold text-ink3"><i className="size-2 rounded-[2px] bg-[#2f6fec]" />DEVOPS-142 · Created by voice</div>
               <div className="mt-1.5 text-[15.5px] font-semibold">Deploy the release branch to staging</div>
               <div className="mt-3 flex flex-wrap gap-2"><Chip tone="tag">@Aman Gupta</Chip><Chip>Urgent</Chip></div>

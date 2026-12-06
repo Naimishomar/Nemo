@@ -83,7 +83,7 @@ export default function Guide() {
         </Wrap>
       </section>
 
-      <CTA title="Say your first handoff." more={['See all features', '/features.html']} />
+      <CTA title="Say your first handoff." more={['See all features', '/features']} />
     </Page>
   )
 }

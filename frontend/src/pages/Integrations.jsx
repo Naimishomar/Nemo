@@ -48,7 +48,7 @@ export default function Integrations() {
             ['Direct messages', 'DMs work on Slack today. On Teams, Google Chat and Discord, Nemo posts in a channel.'],
             ['More than one app', 'With several chat apps connected, say “teams me” or “discord pe” to choose.'],
             ['Sign-in', 'Chat apps sign in through your browser. Tokens are stored in your Mac’s Keychain, never on the relay.'],
-            ['Coming next', <>WhatsApp, and DMs on every platform. See the <a href="/roadmap.html" className="text-coral2">roadmap</a>.</>],
+            ['Coming next', <>WhatsApp, and DMs on every platform. See the <a href="/roadmap" className="text-coral2">roadmap</a>.</>],
           ].map(([t, p]) => <div key={t} className="border-t border-cream/10 pt-5"><b className="block text-[17px] font-semibold text-cream">{t}</b><p className="mt-1.5">{p}</p></div>)}
         </div>
       </Block>

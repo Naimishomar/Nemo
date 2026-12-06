@@ -14,14 +14,14 @@ export function Wave({ className = 'bg-white' }) {
 export function Pill({ ask, children }) {
   return (
     <span className={`inline-flex h-11 max-w-full items-center gap-3 whitespace-nowrap rounded-[22px] bg-pill pl-3.5 pr-[18px] text-sm font-medium
-      ${ask ? 'text-coral shadow-[inset_0_0_0_1.5px_var(--color-coral),0_14px_40px_rgba(0,0,0,.6)]' : 'text-white shadow-[0_0_0_1px_rgba(255,255,255,.08),0_14px_40px_rgba(0,0,0,.6)]'}`}>
+      ${ask ? 'text-coral shadow-[inset_0_0_0_1.5px_var(--color-coral),var(--pill-sh)]' : 'text-white shadow-[var(--pill-sh)]'}`}>
       <Wave className={ask ? 'bg-coral' : 'bg-white'} />
       <span className="overflow-hidden text-ellipsis">{children}</span>
     </span>
   )
 }
 
-const SURFACE = 'bg-white text-ink text-left shadow-[0_0_0_1px_rgba(20,22,28,.08),0_24px_60px_rgba(0,0,0,.55)]'
+const SURFACE = 'bg-white text-ink text-left shadow-[var(--pop)]'
 
 /** The "kaun sa?" card: numbered options, the picked one lit. */
 export function Options({ items, pick = -1, className = '' }) {

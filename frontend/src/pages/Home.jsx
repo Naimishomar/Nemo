@@ -38,13 +38,13 @@ function Hero() {
           Hold a key and speak, in English, Hinglish, Hindi or Urdu. Nemo posts it in the right channel, tags the right person, opens the ticket, and follows up until it's done.
         </Lead>
         <div className="mt-9 flex flex-wrap justify-center gap-3">
-          <Button href="/download.html"><AppleLogo />Download for Mac</Button>
+          <Button href="/download"><AppleLogo />Download for Mac</Button>
           <Button href="#demo" variant="ghost">Watch it work</Button>
         </div>
         <p className="mt-4 text-[13px] text-cream/40">Free during beta · macOS on Apple Silicon · Your voice never leaves your Mac</p>
 
         <Reveal id="demo" className="relative mx-auto mt-16 max-w-[1180px]">
-          <div className="relative mx-auto aspect-[1100/640] overflow-hidden rounded-3xl bg-[#0d0d0d] shadow-[0_0_0_1px_rgba(243,236,226,.09),0_50px_120px_-30px_rgba(255,107,61,.18),0_40px_100px_-40px_rgba(0,0,0,.9)] max-sm:aspect-[380/640] max-sm:max-w-[420px]">
+          <div className="relative mx-auto aspect-[1100/640] overflow-hidden rounded-3xl bg-[#0d0d0d] shadow-[var(--frame-sh)] max-sm:aspect-[380/640] max-sm:max-w-[420px]">
             <Demo title="Nemo demo: a spoken request becomes a tagged message, then the owner accepts" />
           </div>
           <div className="mt-[18px] flex flex-wrap justify-center gap-x-[22px] gap-y-2.5 text-[13px] text-cream/40">
@@ -232,7 +232,7 @@ function Features() {
             <div className="mb-3.5 flex gap-2">
               {['Jira', 'Linear', 'Plane'].map((t, i) => <span key={t} className={`flex h-7 items-center rounded-full border px-3 text-[13px] ${i === 0 ? 'border-coral text-cream' : 'border-cream/15 text-cream/65'}`}>{t}</span>)}
             </div>
-            <div className="max-w-[380px] rounded-[14px] bg-white px-[18px] py-4 text-ink shadow-[0_24px_60px_rgba(0,0,0,.55)]">
+            <div className="max-w-[380px] rounded-[14px] bg-white px-[18px] py-4 text-ink shadow-[var(--pop)]">
               <div className="flex items-center gap-2 text-xs font-semibold text-ink3"><i className="size-2 rounded-[2px] bg-[#2f6fec]" />DEVOPS-142 · Created by voice</div>
               <div className="mt-1.5 text-[15.5px] font-semibold">Deploy the release branch to staging</div>
               <div className="mt-3 flex flex-wrap gap-2"><Chip tone="tag">@Aman Gupta</Chip><Chip>Urgent</Chip><Chip>#devops</Chip></div>
@@ -270,7 +270,7 @@ function Features() {
           <Tile span="lg:col-span-3" title="Runs on your Mac" vis={
             <div className="flex flex-col gap-2">
               {[['Whisper Large v3 Turbo', 'Voice model · 0.57 GB', true], ['Qwen3 4B', 'AI model · 2.5 GB', true], ['Qwen3 8B', 'AI model · 5.0 GB · 16 GB+ RAM']].map(([n, s, on]) => (
-                <div key={n} className={`flex items-center gap-3 rounded-xl px-3.5 py-3 text-ink ${on ? 'bg-[#fffaf7] shadow-[0_0_0_1px_#ffd9c9]' : 'bg-white shadow-[0_0_0_1px_rgba(20,22,28,.08)]'}`}>
+                <div key={n} className={`flex items-center gap-3 rounded-xl px-3.5 py-3 text-ink ${on ? 'bg-[#fffaf7] shadow-[0_0_0_1px_#ffd9c9]' : 'bg-white shadow-[var(--pop)]'}`}>
                   <div className="flex-1"><b className="block text-sm font-semibold">{n}</b><small className="text-xs text-ink2">{s}</small></div>
                   {on ? <Chip tone="ok">In use</Chip> : <span className="flex h-[30px] items-center rounded-lg bg-ink px-3.5 text-[12.5px] font-semibold text-white">Download</span>}
                 </div>
@@ -344,7 +344,7 @@ function Privacy() {
             </Reveal>
           ))}
         </div>
-        <Reveal className="mt-10 flex flex-wrap gap-3"><Button href="/privacy.html" variant="ghost" small>How your data is handled →</Button><Button href="/how-it-works.html" variant="ghost" small>How it works under the hood →</Button></Reveal>
+        <Reveal className="mt-10 flex flex-wrap gap-3"><Button href="/privacy" variant="ghost" small>How your data is handled →</Button><Button href="/how-it-works" variant="ghost" small>How it works under the hood →</Button></Reveal>
       </Wrap>
     </section>
   )
@@ -422,7 +422,7 @@ function Final() {
         <Reveal><H2 className="!text-[clamp(48px,7vw,96px)]">Stop chasing.<br /><Accent>Start saying.</Accent></H2></Reveal>
         <Reveal><Lead className="mx-auto">Your next handoff is one sentence away.</Lead></Reveal>
         <Reveal className="mt-[34px] flex flex-wrap justify-center gap-3">
-          <Button href="/download.html">Download for Mac</Button><Button href={GITHUB} variant="ghost">View on GitHub</Button>
+          <Button href="/download">Download for Mac</Button><Button href={GITHUB} variant="ghost">View on GitHub</Button>
         </Reveal>
       </Wrap>
     </section>

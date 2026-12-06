@@ -28,12 +28,12 @@ export function Announce() {
     <div className="flex h-10 items-center justify-center gap-2.5 border-b border-cream/10 bg-bg2 text-[12.5px] text-cream/65 sm:text-[13.5px]">
       <b className="font-semibold text-cream">New</b>
       <span className="max-sm:hidden">Microsoft Teams, Google Chat and Discord are here.</span>
-      <a href="/integrations.html" className="font-medium text-coral2">See integrations →</a>
+      <a href="/integrations" className="font-medium text-coral2">See integrations →</a>
     </div>
   )
 }
 
-const LINKS = [['Features', '/features.html'], ['How it works', '/how-it-works.html'], ['Integrations', '/integrations.html'], ['Voice guide', '/guide.html'], ['Use cases', '/use-cases.html']]
+const LINKS = [['Features', '/features'], ['How it works', '/how-it-works'], ['Integrations', '/integrations'], ['Voice guide', '/guide'], ['Use cases', '/use-cases']]
 
 const SUN = <><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></>
 const MOON = <path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" />
@@ -65,37 +65,42 @@ export function Nav() {
   }, [])
   const here = location.pathname
   return (
-    <header className={`sticky top-0 z-50 border-b transition-colors duration-300 ${stuck || open ? 'border-cream/10 bg-bg/85 backdrop-blur-lg' : 'border-transparent'}`}>
-      <Wrap className="flex h-[68px] items-center gap-9">
-        <Brand />
-        <ul className="flex gap-7 text-[14.5px] text-cream/65 max-lg:hidden">
-          {LINKS.map(([t, h]) => <li key={t}><a href={h} className={`hover:text-cream ${here === h ? 'text-cream' : ''}`}>{t}</a></li>)}
-        </ul>
-        <div className="ml-auto flex items-center gap-2.5">
-          <ThemeToggle />
-          <Button href={GITHUB} variant="ghost" small className="max-sm:hidden">GitHub</Button>
-          <Button href="/download.html" small>Download</Button>
-          <button type="button" onClick={() => setOpen(o => !o)} aria-expanded={open} aria-label="Menu"
-            className="grid size-[38px] cursor-pointer place-items-center rounded-full border border-cream/15 lg:hidden">
-            <svg className="size-[17px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">{open ? <path d="M6 6l12 12M18 6L6 18" /> : <path d="M4 7h16M4 12h16M4 17h16" />}</svg>
-          </button>
-        </div>
-      </Wrap>
-      {open && (
-        <Wrap className="pb-5 lg:hidden">
-          <ul className="flex flex-col border-t border-cream/10 pt-3 text-[17px]">
-            {[...LINKS, ['Download', '/download.html'], ['GitHub', GITHUB]].map(([t, h]) => <li key={t}><a href={h} className="block py-2.5 text-cream/80 hover:text-cream">{t}</a></li>)}
+    <header className="sticky top-0 z-50 px-3 pt-3 sm:px-5 sm:pt-4">
+      {/* a floating bar, centred, that lifts off the page once you scroll */}
+      <nav className={`mx-auto max-w-[1080px] rounded-[20px] border bg-bg/80 backdrop-blur-xl transition-[box-shadow,border-color] duration-300 ${stuck || open ? 'border-cream/15 shadow-[var(--nav-sh)]' : 'border-cream/10'}`}>
+        <div className="flex h-[60px] items-center gap-4 pl-4 pr-2.5 sm:pl-5">
+          <Brand />
+          <ul className="mx-auto flex items-center gap-1 rounded-full bg-cream/[.05] p-1 text-[14px] text-cream/65 max-lg:hidden">
+            {LINKS.map(([t, h]) => (
+              <li key={t}><a href={h} className={`block rounded-full px-3.5 py-1.5 transition-colors hover:text-cream ${here === h ? 'bg-bg text-cream shadow-[var(--pop)]' : ''}`}>{t}</a></li>
+            ))}
           </ul>
-        </Wrap>
-      )}
+          <div className="ml-auto flex items-center gap-2 lg:ml-0">
+            <ThemeToggle />
+            <Button href={GITHUB} variant="ghost" small className="max-md:hidden">GitHub</Button>
+            <Button href="/download" small className="max-sm:hidden">Download</Button>
+            <button type="button" onClick={() => setOpen(o => !o)} aria-expanded={open} aria-label="Menu"
+              className="grid size-[38px] cursor-pointer place-items-center rounded-full border border-cream/15 lg:hidden">
+              <svg className="size-[17px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">{open ? <path d="M6 6l12 12M18 6L6 18" /> : <path d="M4 7h16M4 12h16M4 17h16" />}</svg>
+            </button>
+          </div>
+        </div>
+        {open && (
+          <ul className="flex flex-col border-t border-cream/10 px-4 py-3 text-[17px] lg:hidden">
+            {[...LINKS, ['Download', '/download'], ['GitHub', GITHUB]].map(([t, h]) => (
+              <li key={t}><a href={h} onClick={() => setOpen(false)} className={`block rounded-xl px-2 py-2.5 hover:bg-cream/5 ${here === h ? 'text-cream' : 'text-cream/75'}`}>{t}</a></li>
+            ))}
+          </ul>
+        )}
+      </nav>
     </header>
   )
 }
 
 const COLS = [
-  ['Product', [['Features', '/features.html'], ['How it works', '/how-it-works.html'], ['Integrations', '/integrations.html'], ['Download', '/download.html'], ['Changelog', '/changelog.html'], ['Roadmap', '/roadmap.html']]],
-  ['Learn', [['Voice guide', '/guide.html'], ['Use cases', '/use-cases.html'], ['Run your own relay', '/self-host.html'], ['FAQ', '/#faq'], ['Architecture', `${GITHUB}/blob/main/docs/HLD.md`]]],
-  ['Trust', [['Privacy', '/privacy.html'], ['What we store', '/privacy.html#stored'], ['Source code', GITHUB], ['Report an issue', `${GITHUB}/issues`]]],
+  ['Product', [['Features', '/features'], ['How it works', '/how-it-works'], ['Integrations', '/integrations'], ['Download', '/download'], ['Changelog', '/changelog'], ['Roadmap', '/roadmap']]],
+  ['Learn', [['Voice guide', '/guide'], ['Use cases', '/use-cases'], ['Run your own relay', '/self-host'], ['FAQ', '/#faq'], ['Architecture', `${GITHUB}/blob/main/docs/HLD.md`]]],
+  ['Trust', [['Privacy', '/privacy'], ['What we store', '/privacy#stored'], ['Source code', GITHUB], ['Report an issue', `${GITHUB}/issues`]]],
 ]
 
 export function Footer() {

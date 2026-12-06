@@ -127,7 +127,7 @@ export function Table({ head, rows, min = 560 }) {
 }
 
 /** Closing call to action shared by inner pages. */
-export function CTA({ title = 'Try it on your next handoff.', children = 'Free during beta, on any Apple Silicon Mac.', more = ['Read the voice guide', '/guide.html'] }) {
+export function CTA({ title = 'Try it on your next handoff.', children = 'Free during beta, on any Apple Silicon Mac.', more = ['Read the voice guide', '/guide'] }) {
   return (
     <section className="relative overflow-hidden border-t border-cream/10 py-[110px] text-center">
       <div className="pointer-events-none absolute -bottom-[320px] left-1/2 h-[640px] w-[1100px] -translate-x-1/2 bg-[radial-gradient(closest-side,rgba(255,107,61,.14),transparent_70%)]" />
@@ -135,7 +135,7 @@ export function CTA({ title = 'Try it on your next handoff.', children = 'Free d
         <h2 className="font-serif text-[clamp(40px,5.4vw,72px)] leading-none tracking-[-.02em]">{title}</h2>
         <Lead className="mx-auto">{children}</Lead>
         <div className="mt-8 flex flex-wrap justify-center gap-3">
-          <Button href="/download.html"><AppleLogo />Download for Mac</Button>
+          <Button href="/download"><AppleLogo />Download for Mac</Button>
           <Button href={more[1]} variant="ghost">{more[0]}</Button>
         </div>
       </Wrap>

@@ -41,7 +41,18 @@
 }
 
 /* Light theme: warm paper instead of matte black; same coral. Set on <html data-theme>. */
+/* Shadows differ by ground: deep and black on matte black, soft and warm on paper. */
+:root {
+  --pop: 0 0 0 1px rgba(20,22,28,.08), 0 24px 60px rgba(0,0,0,.55);
+  --pill-sh: 0 0 0 1px rgba(255,255,255,.08), 0 14px 40px rgba(0,0,0,.6);
+  --frame-sh: 0 0 0 1px rgba(243,236,226,.09), 0 50px 120px -30px rgba(255,107,61,.18), 0 40px 100px -40px rgba(0,0,0,.9);
+  --nav-sh: 0 10px 40px -12px rgba(0,0,0,.7);
+}
 [data-theme="light"] {
+  --pop: 0 0 0 1px rgba(60,45,30,.07), 0 1px 2px rgba(60,45,30,.05), 0 12px 28px -14px rgba(60,45,30,.22);
+  --pill-sh: 0 1px 2px rgba(30,20,10,.12), 0 8px 20px -10px rgba(30,20,10,.4);
+  --frame-sh: 0 0 0 1px rgba(30,20,10,.06), 0 30px 70px -36px rgba(60,40,20,.4);
+  --nav-sh: 0 1px 2px rgba(60,45,30,.04), 0 10px 30px -16px rgba(60,45,30,.25);
   --color-bg: #f4f1eb;
   --color-bg2: #ebe6dd;
   --color-bg3: #e2dccf;
