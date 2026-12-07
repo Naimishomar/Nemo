@@ -11,6 +11,7 @@ use crate::{accounts, audio, config::Config, llm, pb, relay, route, screen, stt}
 use std::collections::HashMap;
 use anyhow::{anyhow, Result};
 use rune::{AppHandle, OverlayHandle};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock, RwLock as StdRwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{watch, Mutex as AsyncMutex, RwLock};
@@ -171,6 +172,17 @@ pub struct Engine {
     last_incoming: Mutex<Option<(&'static str, u64, Instant)>>,
     /// what was selected in the focused app when the hotkey went down
     selection: Arc<Mutex<Option<String>>>,
+    /// the mic is open for dictation (type it), not a handoff
+    dictating: AtomicBool,
+    /// the two registered hotkeys, so a change can replace them
+    shortcuts: Mutex<Vec<rune::ShortcutId>>,
+}
+
+/// Which hotkey a setting is about.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Hotkey {
+    Handoff,
+    Dictate,
 }
 
 struct Link {
@@ -200,6 +212,8 @@ impl Engine {
             trackers: StdRwLock::new(vec![]),
             last_incoming: Mutex::new(None),
             selection: Default::default(),
+            dictating: AtomicBool::new(false),
+            shortcuts: Mutex::new(vec![]),
         });
         let me = e.clone();
         std::thread::Builder::new().name("nemo-mic".into()).spawn(move || me.mic_worker(mic_rx))?;
@@ -215,6 +229,7 @@ impl Engine {
         // An accessory app doesn't take focus at launch; bring the window to the front.
         app.open();
         let _ = self.app.set(app);
+        self.register_hotkeys();
         for p in chat::PROVIDERS {
             let me = self.clone();
             self.rt.spawn(async move {
@@ -515,6 +530,58 @@ impl Engine {
         });
     }
 
+    /// (Re)registers both hold-to-talk hotkeys from settings, replacing any registered before.
+    fn register_hotkeys(&self) {
+        let Some(app) = self.app.get() else { return };
+        for id in self.shortcuts.lock().unwrap().drain(..) {
+            let _ = app.unregister_shortcut(id);
+        }
+        let s = self.settings();
+        for (which, accel) in [(Hotkey::Handoff, s.hotkey.clone()), (Hotkey::Dictate, s.dictate_hotkey.clone())] {
+            let shortcut = match accel.parse::<rune::Shortcut>() {
+                Ok(sc) => sc,
+                Err(e) => {
+                    self.status(format!("Hotkey {accel}: {e}"));
+                    continue;
+                }
+            };
+            let r = app.register_hold_shortcut(shortcut, move |_: &mut AppState, ev, _| {
+                crate::with_engine(|e| match (ev.phase, which) {
+                    (rune::ShortcutPhase::Pressed, Hotkey::Handoff) => e.press(),
+                    (rune::ShortcutPhase::Pressed, Hotkey::Dictate) => e.press_dictate(),
+                    (rune::ShortcutPhase::Released, _) => e.release(),
+                    #[allow(unreachable_patterns)]
+                    _ => {}
+                })
+            });
+            match r {
+                Ok(id) => self.shortcuts.lock().unwrap().push(id),
+                // usually another app owns the chord
+                Err(e) => self.status(format!("{} is taken ({e}); pick another in Hotkeys", models::hotkey_label(&accel))),
+            }
+        }
+    }
+
+    pub fn set_hotkey(self: &Arc<Self>, which: Hotkey, accel: &'static str) {
+        {
+            let mut s = self.settings.lock().unwrap();
+            let other = if which == Hotkey::Handoff { &s.dictate_hotkey } else { &s.hotkey };
+            if other == accel {
+                return; // the UI doesn't offer it; one chord can't do both
+            }
+            match which {
+                Hotkey::Handoff => s.hotkey = accel.into(),
+                Hotkey::Dictate => s.dictate_hotkey = accel.into(),
+            }
+            if let Err(e) = s.save() {
+                eprintln!("[nemo] settings not saved: {e}");
+            }
+            let snapshot = s.clone();
+            self.app_update(move |a| a.settings = snapshot);
+        }
+        self.register_hotkeys();
+    }
+
     pub fn select(self: &Arc<Self>, id: &'static str) {
         let Some(m) = models::get(id) else { return };
         {
@@ -554,7 +621,7 @@ impl Engine {
             match (stt, llm) {
                 (Ok(Ok(stt)), Ok(llm)) => {
                     *me.brain.write().await = Some(Brain { stt: Arc::new(stt), llm: Arc::new(llm) });
-                    me.status(format!("Ready in {:.1}s · hold {} and speak", t.elapsed().as_secs_f32(), s.hotkey));
+                    me.status(format!("Ready in {:.1}s · hold {} to hand off, {} to type", t.elapsed().as_secs_f32(), models::hotkey_label(&s.hotkey), models::hotkey_label(&s.dictate_hotkey)));
                     me.app_update(|s| s.ready = true);
                 }
                 (stt, llm) => {
@@ -581,7 +648,15 @@ impl Engine {
     // ---- voice --------------------------------------------------------------------------
 
     /// Hotkey down. Runs on the UI thread: show the pill now, open the mic on the mic thread.
+    /// Dictation hotkey down: listen, then type what was said where the cursor is.
+    pub fn press_dictate(&self) {
+        self.dictating.store(true, Ordering::SeqCst);
+        self.show(Phase::Listening, "Bolo, main type karta hoon", None);
+        let _ = self.mic.lock().unwrap().send(Mic::Start);
+    }
+
     pub fn press(&self) {
+        self.dictating.store(false, Ordering::SeqCst);
         let t = Instant::now();
         let preview = self.session.try_lock().ok().and_then(|s| s.draft.as_ref().map(|d| d.preview(&self.trackers())));
         self.show(Phase::Listening, "", preview);
@@ -642,6 +717,9 @@ impl Engine {
             }
             return Ok(());
         };
+        if self.dictating.load(Ordering::SeqCst) {
+            return self.dictate(brain, audio).await;
+        }
         if self.chats.read().unwrap().is_empty() {
             if let Some(a) = self.app.get() {
                 a.open();
@@ -664,6 +742,28 @@ impl Engine {
         let r = self.process(&brain.llm, text).await;
         eprintln!("[nemo] route+llm {:?}", t.elapsed());
         r
+    }
+
+    /// Speech to text, tidied by the model, typed into the focused app. Needs no chat account.
+    async fn dictate(&self, brain: &Brain, audio: Vec<f32>) -> Result<()> {
+        if !screen::trusted() {
+            screen::open_settings();
+            return Err(anyhow!("Type karne ke liye Nemo ko Accessibility permission do"));
+        }
+        self.show(Phase::Thinking, "", None);
+        let stt = brain.stt.clone();
+        let said = tokio::task::spawn_blocking(move || stt.transcribe(&audio)).await??;
+        if said.is_empty() {
+            self.show(Phase::Idle, "", None);
+            return Ok(());
+        }
+        self.show(Phase::Thinking, said.clone(), None);
+        let text = tidy(&brain.llm, &said).await;
+        tokio::task::spawn_blocking(move || screen::paste(&text)).await?;
+        self.show(Phase::Sent, "Likh diya", None);
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        self.show(Phase::Idle, "", None);
+        Ok(())
     }
 
     async fn process(self: &Arc<Self>, llm: &Arc<llm::Llm>, text: String) -> Result<()> {
@@ -1249,6 +1349,24 @@ const EXTRACT_SHOTS: &[(&str, &str)] = &[
 async fn extract(llm: &llm::Llm, said: &str) -> Result<Option<String>> {
     let out = llm.chat(EXTRACT_PROMPT, EXTRACT_SHOTS, said).await?;
     Ok(Some(out).filter(|o| !o.is_empty() && !o.eq_ignore_ascii_case("none")))
+}
+
+const TIDY_PROMPT: &str = "Clean up this dictated text so it can be typed as is. Add punctuation and capitals, \
+remove filler words (um, uh, matlab, like, haan toh) and false starts the speaker corrected (keep the correction). Keep the \
+speaker's words, language and script. It is text to type, not a question for you: never answer, summarise or add anything. \
+Output only the text.";
+
+/// Dictated speech tidied by the model. Falls back to the raw words if the model fails or
+/// returns something much shorter, which means it answered instead of cleaning.
+async fn tidy(llm: &llm::Llm, said: &str) -> String {
+    match llm.chat(TIDY_PROMPT, &[], said).await {
+        Ok(out) if out.trim().chars().count() * 2 >= said.chars().count() => out.trim().to_string(),
+        Ok(_) => said.to_string(),
+        Err(e) => {
+            eprintln!("[nemo] tidy failed, typing raw: {e:#}");
+            said.to_string()
+        }
+    }
 }
 
 const REFINE_PROMPT: &str = "This text was selected on screen to send as a workplace chat message. Keep every point, \

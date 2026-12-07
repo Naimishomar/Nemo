@@ -121,8 +121,10 @@ pub async fn download(m: &Model, mut progress: impl FnMut(u64) + Send) -> Result
 pub struct Settings {
     pub stt: Option<String>,
     pub llm: Option<String>,
-    /// hold-to-talk chord, Rune accelerator syntax
+    /// hold to give a handoff; Rune accelerator syntax, one of HOTKEYS
     pub hotkey: String,
+    /// hold to dictate: what you say is typed where the cursor is
+    pub dictate_hotkey: String,
     /// en | hinglish | hi | ur
     pub default_lang: String,
     /// whisper hint; "en" keeps Hinglish in Roman script
@@ -131,8 +133,24 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { stt: None, llm: None, hotkey: "alt+space".into(), default_lang: "hinglish".into(), stt_lang: "en".into() }
+        Self { stt: None, llm: None, hotkey: "alt+space".into(), dictate_hotkey: "alt+shift+space".into(), default_lang: "hinglish".into(), stt_lang: "en".into() }
     }
+}
+
+/// The chords offered for the two hotkeys. A fixed list because macOS turns ⌥ plus a letter
+/// into a different character, so recording any key press can't tell which key it was.
+/// ⌃ Space is left out: macOS uses it to switch input sources.
+pub const HOTKEYS: &[(&str, &str)] = &[
+    ("alt+space", "⌥ Space"),
+    ("alt+shift+space", "⌥⇧ Space"),
+    ("ctrl+alt+space", "⌃⌥ Space"),
+    ("ctrl+shift+space", "⌃⇧ Space"),
+    ("super+shift+space", "⌘⇧ Space"),
+];
+
+/// "⌥ Space" for "alt+space"; the accelerator itself when it isn't in the list.
+pub fn hotkey_label(accel: &str) -> String {
+    HOTKEYS.iter().find(|(a, _)| *a == accel).map_or_else(|| accel.to_string(), |(_, l)| l.to_string())
 }
 
 impl Settings {

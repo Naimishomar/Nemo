@@ -20,7 +20,7 @@ pub mod pb {
 }
 
 use engine::Engine;
-use rune::{Align, App, AppSpec, GlobalShortcutEvent, OverlayInput, OverlayOptions, OverlaySpec, ScreenEdge, ShortcutPhase, Tx};
+use rune::{Align, App, AppSpec, OverlayInput, OverlayOptions, OverlaySpec, ScreenEdge, Tx};
 use std::sync::{Arc, OnceLock};
 use ui::{AppState, Cmd, Ui};
 
@@ -57,15 +57,6 @@ fn init() -> AppState {
     }
 }
 
-fn on_hotkey(_: &mut AppState, ev: GlobalShortcutEvent, _: &mut Tx) {
-    with_engine(|e| match ev.phase {
-        ShortcutPhase::Pressed => e.press(),
-        ShortcutPhase::Released => e.release(),
-        #[allow(unreachable_patterns)]
-        _ => {}
-    });
-}
-
 fn on_quit(_: &mut AppState, _: &mut Tx) {
     with_engine(|e| e.shutdown()); // don't leave llama-server running after we exit
 }
@@ -79,12 +70,10 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let hotkey = models::Settings::load().hotkey;
     let mut app = App::new(AppSpec { scenes: ui::SCENES, ..AppSpec::new("Nemo", (560.0, 700.0), init, ui::app_view) })
         .accessory()
         .keep_running()
-        .on_quit(on_quit)
-        .global_shortcut_hold(&hotkey, on_hotkey);
+        .on_quit(on_quit); // hotkeys are registered by the engine, so they can change while running
     let overlay = app.overlay(
         OverlaySpec {
             name: "nemo-pill",

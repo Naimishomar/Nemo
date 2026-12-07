@@ -114,6 +114,31 @@ fn set_clipboard(text: &str) {
     }
 }
 
+/// ⌘ + the key with this virtual key code, to the focused app.
+fn command_key(code: u16) {
+    unsafe {
+        for down in [true, false] {
+            let ev = CGEventCreateKeyboardEvent(std::ptr::null(), code, down);
+            CGEventSetFlags(ev, 1 << 20); // command only, whatever the user still holds
+            CGEventPost(0, ev); // HID tap
+            CFRelease(ev);
+        }
+    }
+}
+
+/// Types `text` where the cursor is, by pasting it; the clipboard's earlier text is put back.
+// ponytail: only text is restored, same as copy_selection.
+pub fn paste(text: &str) {
+    let before = clipboard();
+    set_clipboard(text);
+    command_key(9); // kVK_ANSI_V
+    // the target app reads the clipboard when it handles ⌘V, so give it a moment first
+    std::thread::sleep(Duration::from_millis(250));
+    if let Some(b) = before {
+        set_clipboard(&b);
+    }
+}
+
 fn change_count() -> isize {
     unsafe {
         let send: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
@@ -129,14 +154,7 @@ fn change_count() -> isize {
 pub fn copy_selection() -> Option<String> {
     let before = clipboard();
     let n = change_count();
-    unsafe {
-        for down in [true, false] {
-            let ev = CGEventCreateKeyboardEvent(std::ptr::null(), 8, down); // kVK_ANSI_C
-            CGEventSetFlags(ev, 1 << 20); // command
-            CGEventPost(0, ev); // HID tap
-            CFRelease(ev);
-        }
-    }
+    command_key(8); // kVK_ANSI_C
     let t = Instant::now();
     while change_count() == n {
         if t.elapsed() > Duration::from_millis(400) {

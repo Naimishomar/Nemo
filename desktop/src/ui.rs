@@ -362,6 +362,36 @@ fn accounts(s: &AppState) -> El {
         .children(tracker_rows)
 }
 
+/// One hotkey: the chords to choose from. The one the other hotkey uses is greyed out.
+fn hotkey_row(title: &str, sub: &str, which: crate::engine::Hotkey, current: &str, taken: &str) -> El {
+    let chips = models::HOTKEYS.iter().map(|&(accel, label)| {
+        let on = accel == current;
+        let free = accel != taken;
+        let chip = row().key(format!("hotkey-{which:?}-{accel}")).h(28.0).px(10.0).radius(7.0).items_center().role("button").label(label)
+            .fill(if on { ink() } else { soft() }).motion(rune::tok::motion::SNAPPY)
+            .child(text(label).font(t(12.0, if on { 600.0 } else { 500.0 })).color(if on { Color::WHITE } else if free { ink() } else { ink3() }));
+        if on || !free { chip } else {
+            chip.focusable(true).hover_fill(line()).on_press(move |_: &mut AppState| crate::with_engine(|e| e.set_hotkey(which, accel)))
+        }
+    });
+    col().key(format!("hotkey-{which:?}")).w_full().px(16.0).py(14.0).gap(10.0).radius(12.0).fill(Color::WHITE).border(1.0, line())
+        .child(col().gap(3.0)
+            .child(text(title.to_string()).font(t(14.0, 600.0)).color(ink()))
+            .child(text(sub.to_string()).font(t(12.0, 400.0)).color(ink2())))
+        .child(row().gap(6.0).items_center().children(chips))
+}
+
+fn hotkeys(s: &AppState) -> El {
+    use crate::engine::Hotkey;
+    let (h, d) = (s.settings.hotkey.as_str(), s.settings.dictate_hotkey.as_str());
+    col().w_full().gap(10.0)
+        .child(col().gap(3.0).pb(6.0)
+            .child(text("Hotkeys").font(t(13.0, 650.0)).color(ink()))
+            .child(text("Hold one and speak. Two keys, so Nemo always knows which you meant.").font(t(12.0, 400.0)).color(ink2())))
+        .child(hotkey_row("Hand off", "Say who should do what; Nemo posts it, tags them and follows up.", Hotkey::Handoff, h, d))
+        .child(hotkey_row("Type by voice", "What you say is cleaned up and typed where your cursor is.", Hotkey::Dictate, d, h))
+}
+
 fn tracker_form(s: &AppState, kind: &'static str) -> El {
     let fields = trackers::fields(kind);
     let inputs = fields.iter().enumerate().map(|(i, (label, hint, secret))| {
@@ -452,6 +482,7 @@ pub fn app_view(s: &AppState, _: &mut Cx<AppState>) -> El {
             .child(text(s.status.clone()).key("status").font(t(12.0, 400.0)).color(if s.ready { ok() } else { ink2() }).truncate()));
     let body = col().w_full().gap(34.0)
         .child(handoffs(s))
+        .child(hotkeys(s))
         .child(accounts(s))
         .child(section(s, "Voice to text", "Runs on this laptop. Your voice never leaves it.", Kind::Stt))
         .child(section(s, "AI model", "Writes and translates your message, locally.", Kind::Llm));
