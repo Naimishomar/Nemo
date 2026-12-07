@@ -23,6 +23,13 @@ message Auth {
   string provider = 1;  // slack | teams | gchat | discord
   string token = 2;
   string team = 3;      // discord guild id; ignored for the others
+  Login login = 4;      // the Nemo account; every call needs one
+}
+
+// The Nemo account the app signed in with (Link with provider google | github).
+message Login {
+  string provider = 1;  // google | github
+  string token = 2;
 }
 
 message TasksRequest { Auth auth = 1; }
@@ -35,8 +42,9 @@ message DiscordPosted { string channel_id = 1; string message_id = 2; }
 message TaskList { repeated Task tasks = 1; }
 
 message LinkRequest {
-  string provider = 1;  // slack | teams | gchat | discord
+  string provider = 1;  // slack | teams | gchat | discord, or google | github to sign in to Nemo
   string state = 2;     // >= 32 random chars from the app; ties the browser callback to this call
+  Login login = 3;      // required to connect a chat platform
 }
 
 message LinkEvent {
@@ -175,6 +183,7 @@ message Task {
   int64 next_check_ms = 18;   // 0 = nothing scheduled
   repeated Entry history = 19;
   string owner_name = 20;
+  string from_login = 21;     // the sender's Nemo account, "google:riya@acme.com" or "github:riya"
 }
 
 // A frame waiting in R2 for a laptop that is offline: a delivery (deleted once the laptop

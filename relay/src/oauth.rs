@@ -16,6 +16,10 @@ use tokio::sync::oneshot;
 
 pub const TTL: Duration = Duration::from_secs(600);
 pub const PROVIDERS: [&str; 4] = ["slack", "teams", "gchat", "discord"];
+/// Sign-in to Nemo itself. Google shares the Google Chat OAuth client (its own redirect).
+pub const LOGINS: [&str; 2] = ["google", "github"];
+/// How long a checked Nemo sign-in is trusted before asking the provider again.
+const LOGIN_CACHE: Duration = Duration::from_secs(600);
 
 const MS_GRAPH: &str = "https://graph.microsoft.com/v1.0";
 const DISCORD_API: &str = "https://discord.com/api/v10";
@@ -55,6 +59,20 @@ fn spec(provider: &str) -> Spec {
             scopes: "openid email profile https://www.googleapis.com/auth/chat.messages.create https://www.googleapis.com/auth/chat.spaces.readonly https://www.googleapis.com/auth/chat.memberships.readonly https://www.googleapis.com/auth/directory.readonly",
             extra: &[("response_type", "code"), ("access_type", "offline"), ("prompt", "consent")],
         },
+        "google" => Spec {
+            authorize: "https://accounts.google.com/o/oauth2/v2/auth",
+            token: "https://oauth2.googleapis.com/token",
+            scope_param: "scope",
+            scopes: "openid email profile",
+            extra: &[("response_type", "code"), ("access_type", "offline"), ("prompt", "consent")],
+        },
+        "github" => Spec {
+            authorize: "https://github.com/login/oauth/authorize",
+            token: "https://github.com/login/oauth/access_token",
+            scope_param: "scope",
+            scopes: "read:user user:email",
+            extra: &[],
+        },
         _ => Spec {
             authorize: "https://discord.com/oauth2/authorize",
             token: "https://discord.com/api/oauth2/token",
@@ -78,6 +96,8 @@ pub struct OAuth {
     public_url: String,
     http: reqwest::Client,
     pending: Mutex<HashMap<String, (Instant, &'static str, Waiter)>>,
+    /// checked Nemo sign-ins: token -> (when checked, who)
+    logins: Mutex<HashMap<String, (Instant, Identity)>>,
 }
 
 fn now_ms() -> i64 {
@@ -90,11 +110,30 @@ fn s(v: &Value) -> String {
 
 impl OAuth {
     pub fn new(apps: HashMap<&'static str, App>, discord_bot: Option<String>, public_url: &str) -> Self {
-        Self { apps, discord_bot, public_url: public_url.trim_end_matches('/').into(), http: reqwest::Client::new(), pending: Mutex::new(HashMap::new()) }
+        Self { apps, discord_bot, public_url: public_url.trim_end_matches('/').into(), http: reqwest::Client::new(), pending: Mutex::new(HashMap::new()), logins: Mutex::new(HashMap::new()) }
     }
 
     pub fn enabled(&self) -> Vec<&'static str> {
-        PROVIDERS.into_iter().filter(|p| self.apps.contains_key(p)).collect()
+        PROVIDERS.into_iter().chain(LOGINS).filter(|p| self.apps.contains_key(p)).collect()
+    }
+
+    /// Who a Nemo sign-in belongs to: `name` is "google:riya@acme.com" or "github:riya".
+    /// Asks the provider at most once per LOGIN_CACHE per token.
+    pub async fn login(&self, provider: &str, token: &str) -> Result<Identity> {
+        if !LOGINS.contains(&provider) || token.is_empty() {
+            bail!("sign in to Nemo first");
+        }
+        let key = format!("{provider}:{token}");
+        if let Some((t, id)) = self.logins.lock().unwrap().get(&key) {
+            if t.elapsed() < LOGIN_CACHE {
+                return Ok(id.clone());
+            }
+        }
+        let id = self.identify(provider, token, "").await.context("Nemo sign-in expired; sign in again")?;
+        let mut l = self.logins.lock().unwrap();
+        l.retain(|_, (t, _)| t.elapsed() < LOGIN_CACHE);
+        l.insert(key, (Instant::now(), id.clone()));
+        Ok(id)
     }
 
     fn app(&self, provider: &str) -> Result<&App> {
@@ -107,7 +146,7 @@ impl OAuth {
 
     /// Reserves `state` for one sign-in and returns where to send the user plus the answer channel.
     pub fn begin(&self, provider: &str, state: &str) -> Result<(String, oneshot::Receiver<Result<Account, String>>)> {
-        let provider = PROVIDERS.into_iter().find(|p| *p == provider).context("unknown provider")?;
+        let provider = PROVIDERS.into_iter().chain(LOGINS).find(|p| *p == provider).context("unknown provider")?;
         let app = self.app(provider)?;
         if state.len() < 32 || !state.bytes().all(|b| b.is_ascii_alphanumeric()) {
             bail!("state must be >= 32 alphanumeric chars");
@@ -137,7 +176,7 @@ impl OAuth {
         if provider == "teams" {
             f.push(("scope", spec("teams").scopes));
         }
-        let r: Value = self.http.post(spec(provider).token).form(&f).send().await?.json().await?;
+        let r: Value = self.http.post(spec(provider).token).header("Accept", "application/json").form(&f).send().await?.json().await?;
         if provider == "slack" && r["ok"].as_bool() != Some(true) {
             bail!("slack: {}", r["error"].as_str().unwrap_or("exchange failed"));
         }
@@ -179,7 +218,7 @@ impl OAuth {
     }
 
     async fn get(&self, url: &str, token: &str, bot: bool) -> Result<Value> {
-        let req = self.http.get(url);
+        let req = self.http.get(url).header("User-Agent", "nemo-relay"); // GitHub refuses requests without one
         let req = if bot { req.header("Authorization", format!("Bot {token}")) } else { req.bearer_auth(token) };
         let r = req.send().await?;
         let status = r.status();
@@ -217,6 +256,18 @@ impl OAuth {
                 let domain = me["hd"].as_str().map(String::from).unwrap_or_else(|| email.rsplit('@').next().unwrap_or_default().to_string());
                 (domain.clone(), domain, s(&me["sub"]), s(&me["name"]))
             }
+            "google" => {
+                let me = self.get("https://openidconnect.googleapis.com/v1/userinfo", token, false).await?;
+                if me["email_verified"].as_bool() != Some(true) {
+                    bail!("google: email not verified");
+                }
+                ("google".into(), "Google".into(), s(&me["sub"]), format!("google:{}", s(&me["email"])))
+            }
+            "github" => {
+                let me = self.get("https://api.github.com/user", token, false).await?;
+                let id = me["id"].as_u64().map(|i| i.to_string()).unwrap_or_default();
+                ("github".into(), "GitHub".into(), id, format!("github:{}", s(&me["login"])))
+            }
             "discord" => {
                 if team.is_empty() {
                     bail!("discord needs the server (guild) id");
@@ -234,7 +285,7 @@ impl OAuth {
         if team_raw.is_empty() || user.is_empty() {
             bail!("{provider} did not say who this is");
         }
-        Ok(Identity { team: format!("{provider}:{team_raw}"), user, name, team_raw, team_name })
+        Ok(Identity { team: format!("{provider}:{team_raw}"), user, name, team_raw, team_name, login: String::new() })
     }
 
     pub async fn discord_directory(&self, guild: &str) -> Result<(Vec<(String, String)>, Vec<(String, String)>)> {
@@ -289,7 +340,7 @@ pub struct Callback {
 pub async fn callback(State(o): State<Arc<OAuth>>, Path(provider): Path<String>, Query(q): Query<Callback>) -> Html<String> {
     let found = q.state.as_deref().and_then(|s| o.pending.lock().unwrap().remove(s));
     let Some((_, expected, waiter)) = found.filter(|(_, p, _)| *p == provider) else {
-        return Html(page("This sign-in link expired. Press Connect in Nemo again."));
+        return Html(page("This sign-in link expired. Try again in Nemo."));
     };
     let result = match (q.code, q.error) {
         (Some(code), None) => o.exchange(expected, &code, q.guild_id.as_deref()).await.map_err(|e| e.to_string()),
@@ -297,7 +348,7 @@ pub async fn callback(State(o): State<Arc<OAuth>>, Path(provider): Path<String>,
     };
     let ok = result.is_ok();
     let _ = waiter.send(result);
-    Html(if ok { page("Connected. You can close this tab and go back to Nemo.") } else { page("Not connected. Go back to Nemo and try again.") })
+    Html(if ok { page("Signed in. You can close this tab and go back to Nemo.") } else { page("Not signed in. Go back to Nemo and try again.") })
 }
 
 fn page(msg: &str) -> String {

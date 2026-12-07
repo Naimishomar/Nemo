@@ -152,11 +152,12 @@ cargo run -p nemo-relay --release
 | `NEMO_PUBLIC_URL` | Public https base. OAuth redirects come back to `<this>/oauth/<provider>/callback` |
 | `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET` | Slack app (api.slack.com/apps) |
 | `MS_CLIENT_ID`, `MS_CLIENT_SECRET` | Microsoft Entra ID app registration (multitenant) for Teams |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google Cloud OAuth client (Web application) for Google Chat |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google Cloud OAuth client (Web application) for Google Chat and “Continue with Google” |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | GitHub OAuth App for “Continue with GitHub” |
 | `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_BOT_TOKEN` | Discord application with a bot |
 | `R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Cloudflare R2 bucket for records |
 
-Each chat provider is on when all of its values are set and off when they are all empty; at least one is required. The relay refuses to start if a required value is missing or a provider is half set.
+Each provider is on when all of its values are set and off when they are all empty. At least one chat provider and one sign-in (Google or GitHub) are required: the app works only signed in, and the relay checks that sign-in on every call. The relay refuses to start if a required value is missing or a provider is half set.
 </details>
 
 <details>
@@ -169,6 +170,7 @@ Every redirect URL has the form `<NEMO_PUBLIC_URL>/oauth/<provider>/callback`.
 - **Slack:** user token scopes `chat:write`, `users:read`, `users:read.email`, `channels:read`, `groups:read`; redirect `…/oauth/slack/callback`; turn on **Manage Distribution**.
 - **Microsoft Teams:** an Entra ID app registration for any organisation's accounts, a client secret, redirect `…/oauth/teams/callback`, and delegated Graph permissions `User.Read`, `User.ReadBasic.All`, `Team.ReadBasic.All`, `Channel.ReadBasic.All`, `ChannelMessage.Send`, `TeamMember.Read.All`, `offline_access`. `TeamMember.Read.All` needs admin consent in each tenant.
 - **Google Chat:** a Google Cloud project with the Chat API (configured as a Chat app) and People API enabled, an OAuth client of type Web application, redirect `…/oauth/gchat/callback`. Users must be on Google Workspace.
+- **Sign-in to Nemo:** Google uses the Google OAuth client above with a second redirect `…/oauth/google/callback`. GitHub: an OAuth App (github.com/settings/developers) with callback `…/oauth/github/callback`.
 - **Discord:** an application with a bot, redirect `…/oauth/discord/callback`, and the **Server Members Intent** enabled. Connecting adds Nemo's bot to the chosen server. Discord only lets bots post, so messages appear from the bot as “**Name**: message”.
 </details>
 

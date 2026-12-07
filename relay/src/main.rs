@@ -42,6 +42,8 @@ pub struct Identity {
     pub name: String,
     pub team_raw: String,
     pub team_name: String,
+    /// the Nemo account behind this call, "google:riya@acme.com" or "github:riya"
+    pub login: String,
 }
 
 impl Identity {
@@ -228,6 +230,7 @@ impl Hub {
             team: from.team.clone(),
             from: from.user.clone(),
             from_name: from.name.clone(),
+            from_login: from.login.clone(),
             to: p.to,
             channel: p.channel,
             text: p.text,
@@ -361,9 +364,18 @@ struct Service {
 }
 
 impl Service {
+    /// The Nemo account first, then the chat platform account. Every call goes through here.
     async fn who(&self, a: Option<Auth>) -> Result<Identity, Status> {
         let a = a.ok_or_else(|| Status::unauthenticated("auth required"))?;
-        self.oauth.identify(&a.provider, &a.token, &a.team).await.map_err(|e| Status::unauthenticated(e.to_string()))
+        let login = self.signed_in(a.login.as_ref()).await?;
+        let mut id = self.oauth.identify(&a.provider, &a.token, &a.team).await.map_err(|e| Status::unauthenticated(e.to_string()))?;
+        id.login = login.name;
+        Ok(id)
+    }
+
+    async fn signed_in(&self, l: Option<&pb::Login>) -> Result<Identity, Status> {
+        let l = l.ok_or_else(|| Status::unauthenticated("sign in to Nemo first"))?;
+        self.oauth.login(&l.provider, &l.token).await.map_err(|e| Status::unauthenticated(format!("{e:#}")))
     }
 }
 
@@ -374,6 +386,9 @@ impl pb::relay_server::Relay for Service {
 
     async fn link(&self, req: Request<LinkRequest>) -> Result<Response<Self::LinkStream>, Status> {
         let r = req.into_inner();
+        if !oauth::LOGINS.contains(&r.provider.as_str()) {
+            self.signed_in(r.login.as_ref()).await?;
+        }
         let (url, answer) = self.oauth.begin(&r.provider, &r.state).map_err(|e| Status::invalid_argument(e.to_string()))?;
         let (tx, rx) = mpsc::channel(2);
         let (oauth, state) = (self.oauth.clone(), r.state);
@@ -453,11 +468,13 @@ fn env(k: &str) -> Result<String> {
 
 /// Each provider is on when all of its variables are set, off when none are; half-set fails.
 fn providers() -> Result<oauth::OAuth> {
-    let groups: [(&'static str, &[&str]); 4] = [
+    let groups: [(&'static str, &[&str]); 6] = [
         ("slack", &["SLACK_CLIENT_ID", "SLACK_CLIENT_SECRET"]),
         ("teams", &["MS_CLIENT_ID", "MS_CLIENT_SECRET"]),
         ("gchat", &["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"]),
+        ("google", &["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"]),
         ("discord", &["DISCORD_CLIENT_ID", "DISCORD_CLIENT_SECRET", "DISCORD_BOT_TOKEN"]),
+        ("github", &["GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET"]),
     ];
     let mut apps = HashMap::new();
     let mut bot = None;
@@ -475,8 +492,11 @@ fn providers() -> Result<oauth::OAuth> {
         }
         apps.insert(provider, oauth::App { client_id: v[0].clone(), client_secret: v[1].clone() });
     }
-    if apps.is_empty() {
+    if !oauth::PROVIDERS.iter().any(|p| apps.contains_key(p)) {
         bail!("set up at least one of Slack, Teams, Google Chat or Discord (see .env.example)");
+    }
+    if !oauth::LOGINS.iter().any(|p| apps.contains_key(p)) {
+        bail!("set up Google or GitHub sign-in (see .env.example)");
     }
     Ok(oauth::OAuth::new(apps, bot, &env("NEMO_PUBLIC_URL")?))
 }
@@ -541,7 +561,7 @@ mod tests {
     use super::*;
 
     fn who(u: &str) -> Identity {
-        Identity { team: "slack:T1".into(), user: u.into(), name: u.into(), team_raw: "T1".into(), team_name: String::new() }
+        Identity { team: "slack:T1".into(), user: u.into(), name: u.into(), team_raw: "T1".into(), team_name: String::new(), login: format!("github:{u}") }
     }
 
     fn keys(hub: &Hub, prefix: &str) -> Vec<String> {
@@ -576,6 +596,20 @@ mod tests {
         assert!(o.begin("slack", &state).is_ok());
         let (url, _rx) = o.begin("discord", &"c".repeat(40)).unwrap();
         assert!(url.contains("scope=identify+bot") && url.contains("permissions=199680") && url.contains("%2Foauth%2Fdiscord%2Fcallback"));
+    }
+
+    #[tokio::test]
+    async fn nemo_sign_in_is_google_or_github_only() {
+        let app = |id: &str| oauth::App { client_id: id.into(), client_secret: "secret".into() };
+        let o = oauth::OAuth::new(HashMap::from([("slack", app("cid")), ("github", app("ghid"))]), None, "https://relay.example.com");
+        assert_eq!(o.enabled(), vec!["slack", "github"]);
+        let (url, _rx) = o.begin("github", &"d".repeat(40)).unwrap();
+        assert!(url.starts_with("https://github.com/login/oauth/authorize?client_id=ghid&scope=read%3Auser+user%3Aemail"));
+        assert!(url.contains("%2Foauth%2Fgithub%2Fcallback"));
+        assert!(o.begin("google", &"e".repeat(40)).is_err(), "google sign-in not set up");
+        // a chat token is never a Nemo sign-in, and an empty one is refused without a network call
+        assert!(o.login("slack", "xoxp-1").await.is_err());
+        assert!(o.login("github", "").await.is_err());
     }
 
     #[tokio::test]
