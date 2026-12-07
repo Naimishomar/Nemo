@@ -88,6 +88,8 @@ pub struct AppState {
     pub chats: HashMap<&'static str, String>,
     /// the platform whose browser sign-in is in progress
     pub connecting: Option<&'static str>,
+    /// why the last Connect failed, shown on that platform's row until the next try
+    pub connect_error: Option<(&'static str, String)>,
     /// tracker kind -> "workspace · 4 projects" when connected
     pub trackers: HashMap<&'static str, String>,
     /// the tracker whose Connect form is open
@@ -329,17 +331,21 @@ fn account_row(name: &str, sub: String, action: El, key: &str) -> El {
 fn accounts(s: &AppState) -> El {
     let chat_rows = chat::PROVIDERS.map(|p| {
         let name = chat::title(p);
-        match (s.chats.get(p), s.connecting == Some(p)) {
+        let failed = s.connect_error.as_ref().filter(|(q, _)| *q == p).map(|(_, e)| e.clone());
+        let row = match (s.chats.get(p), s.connecting == Some(p)) {
             (_, true) => account_row(name, "Finish signing in in your browser…".into(), text("Waiting…").font(t(12.0, 500.0)).color(ink3()), p),
             (Some(who), _) => account_row(name, format!("Connected as {who}"),
                 button("Disconnect", false).key(format!("{p}-disconnect")).on_press(move |_: &mut AppState| crate::with_engine(|e| e.disconnect_chat(p))), p),
             (None, _) => account_row(name, "Send to channels, tag people".into(),
-                button("Connect", true).key(format!("{p}-connect")).on_press(move |s: &mut AppState| {
+                button(if failed.is_some() { "Try again" } else { "Connect" }, true).key(format!("{p}-connect")).on_press(move |s: &mut AppState| {
                     if s.connecting.is_none() {
+                        s.connect_error = None;
                         crate::with_engine(|e| e.connect_chat(p));
                     }
                 }), p),
-        }
+        };
+        let err = failed.filter(|_| !s.chats.contains_key(p)).map(|e| text(e).key(format!("{p}-error")).px(4.0).font(t(12.0, 400.0)).color(c("#c23b3b")));
+        col().w_full().gap(6.0).child(row).children(err)
     });
     let tracker_rows = trackers::KINDS.map(|kind| {
         let name = trackers::title(kind);

@@ -42,6 +42,7 @@ fn init() -> AppState {
         ram_gb: models::ram_gb(),
         chats: Default::default(),
         connecting: None,
+        connect_error: None,
         trackers: Default::default(),
         form: None,
         form_edits: vec![Default::default(), Default::default(), Default::default()],

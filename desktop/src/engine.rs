@@ -435,10 +435,20 @@ impl Engine {
                 Ok(())
             }
             .await;
-            if let Err(e) = r {
-                me.status(format!("{} not connected: {e:#}", chat::title(provider)));
-            }
-            me.app_update(|s| s.connecting = None);
+            let failed = r.err().map(|e| {
+                eprintln!("[nemo] {} not connected: {e:#}", chat::title(provider));
+                let text = format!("{e:#}");
+                // the usual first-run cause: the relay that brokers sign-in isn't running
+                if text.contains("Connection refused") || text.contains("tcp connect error") {
+                    format!("Couldn't reach the Nemo relay at {}. Start it (cargo run -p nemo-relay) and try again.", me.cfg.relay_url)
+                } else {
+                    format!("Not connected: {text}")
+                }
+            });
+            me.app_update(move |s| {
+                s.connecting = None;
+                s.connect_error = failed.map(|e| (provider, e));
+            });
             me.reload();
         });
     }
