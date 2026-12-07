@@ -4,7 +4,7 @@
 use crate::models::{self, Kind, Model, Settings};
 use crate::route::Answer;
 use crate::{chat, trackers};
-use rune::{Color, Cx, El, TextEdit, TextStyle, col, el, row, text, text_input};
+use rune::{Color, Cx, El, LoopSpec, TextEdit, TextStyle, Transition, col, el, row, text, text_input};
 use std::collections::HashMap;
 
 // ---- state ------------------------------------------------------------------------------
@@ -138,9 +138,26 @@ const LANGS: [(&str, &str); 4] = [("en", "English"), ("hinglish", "Hinglish"), (
 
 // ---- overlay ----------------------------------------------------------------------------
 
-fn wave(color: Color) -> El {
-    // ponytail: static bars; drive heights from the mic level via Live<f32> once the pill feels flat.
-    row().h(20.0).gap(2.5).items_center().children([5.0, 12.0, 18.0, 10.0, 16.0, 7.0, 13.0].map(|h| el().w(3.0).h(h).radius(1.5).fill(color)))
+/// Cards slide up a little and fade in; they leave the same way.
+fn rise() -> Transition {
+    Transition::offset(0.0, 14.0).combined(Transition::opacity())
+}
+
+/// Dark and light buttons with a hover and press response.
+fn button(label: &str, dark: bool) -> El {
+    let (bg, hover, fg) = if dark { (ink(), c("#2b2e36"), Color::WHITE) } else { (soft(), line(), ink()) };
+    row().h(30.0).px(14.0).radius(8.0).items_center().role("button").label(label).focusable(true)
+        .fill(bg).hover_fill(hover).press_fill(if dark { c("#000000") } else { c("#dcdde2") }).motion(rune::tok::motion::SNAPPY)
+        .child(text(label.to_string()).font(t(12.5, 600.0)).color(fg))
+}
+
+/// The voice bars. `live` while the mic is open: each bar pulses a beat after the one before.
+// ponytail: a pulse, not the mic level; drive heights from the level via Live<f32> if it feels fake.
+fn wave(color: Color, live: bool) -> El {
+    row().h(20.0).gap(2.5).items_center().children([5.0, 12.0, 18.0, 10.0, 16.0, 7.0, 13.0].into_iter().enumerate().map(|(i, h)| {
+        let bar = el().w(3.0).h(h).radius(1.5).fill(color);
+        if live { bar.looping(LoopSpec::scale(0.7, i as f64 * 0.09, 0.45, 1.0)) } else { bar }
+    }))
 }
 
 fn chip(label: String, bg: Color, fg: Color) -> El {
@@ -163,26 +180,27 @@ fn card<S: 'static>(p: &Preview) -> El {
     let meta = (!meta.is_empty()).then(|| row().key("meta").gap(14.0).items_center().children(meta));
     let langs = row().padding(2.0).gap(2.0).radius(8.0).fill(soft()).children(LANGS.map(|(code, label)| {
         let on = p.language == code;
-        let b = el().key(format!("lang-{code}")).role("button").label(label).hit().px(9.0).py(4.0).radius(6.0)
+        let b = el().key(format!("lang-{code}")).role("button").label(label).hit().px(9.0).py(4.0).radius(6.0).hover_fill(c("#ffffffaa")).motion(rune::tok::motion::SNAPPY)
             .on_press(move |_: &mut S| crate::dispatch(Cmd::Language(code)))
             .child(text(label).font(t(11.5, if on { 600.0 } else { 400.0 })).color(if on { ink() } else { ink2() }));
         if on { b.fill(Color::WHITE).shadow(1.0, 2.0, c("#00000014")) } else { b }
     }));
-    let send = row().key("send").role("button").label("Send").hit().h(30.0).px(13.0).gap(7.0).radius(8.0).fill(ink()).items_center()
+    let send = row().key("send").role("button").label("Send").hit().h(30.0).px(13.0).gap(7.0).radius(8.0).fill(ink()).hover_fill(c("#2b2e36")).press_fill(c("#000000")).items_center()
         .on_press(|_: &mut S| crate::dispatch(Cmd::Send))
         .child(text("Send").font(t(12.5, 600.0)).color(Color::WHITE))
         .child(el().px(5.0).radius(5.0).fill(c("#ffffff29")).child(text("⏎").font(t(11.0, 500.0)).color(Color::WHITE)));
-    col().key("card").hit().w(430.0).px(18.0).pt(16.0).pb(14.0).gap(12.0).radius(14.0).fill(Color::WHITE)
+    col().key("card").hit().w(430.0).px(18.0).pt(16.0).pb(14.0).gap(12.0).radius(14.0).fill(Color::WHITE).transition(rise()).animate_layout()
         .border(1.0, c("#14161c14")).shadow(24.0, 60.0, c("#14161c52"))
         .child(to).children(meta).child(msg)
         .child(row().w_full().justify_between().items_center().child(langs).child(send))
 }
 
 fn options_card<S: 'static>(options: &[String]) -> El {
-    col().key("options").hit().w(380.0).padding(6.0).gap(2.0).radius(14.0).fill(Color::WHITE)
+    col().key("options").hit().w(380.0).padding(6.0).gap(2.0).radius(14.0).fill(Color::WHITE).transition(rise())
         .border(1.0, c("#14161c14")).shadow(24.0, 60.0, c("#14161c52"))
         .children(options.iter().enumerate().map(|(i, o)| {
             row().key(format!("option-{i}")).role("button").label(o.as_str()).focusable(true).hit().w_full().h(36.0).px(10.0).gap(10.0).radius(9.0).items_center()
+                .hover_fill(soft()).motion(rune::tok::motion::SNAPPY).transition(Transition::offset(0.0, 6.0).combined(Transition::opacity())).enter_delay(0.03 * i as f32)
                 .on_press(move |_: &mut S| crate::dispatch(Cmd::Choose(i)))
                 .child(el().size(20.0, 20.0).radius(6.0).fill(soft()).center().child(text(format!("{}", i + 1)).font(t(11.0, 600.0)).color(ink2())))
                 .child(text(o.clone()).font(t(13.5, 500.0)).color(ink()).truncate())
@@ -193,7 +211,7 @@ fn incoming_card<S: 'static>(i: &Incoming) -> El {
     let (seq, provider) = (i.seq, i.provider);
     let answer = |label: &'static str, a: Answer, dark: bool| {
         row().key(format!("answer-{label}")).role("button").label(label).hit().h(28.0).px(12.0).radius(8.0).items_center()
-            .fill(if dark { ink() } else { soft() })
+            .fill(if dark { ink() } else { soft() }).hover_fill(if dark { c("#2b2e36") } else { line() })
             .on_press(move |_: &mut S| crate::dispatch(Cmd::Answer(provider, seq, a)))
             .child(text(label).font(t(12.0, 600.0)).color(if dark { Color::WHITE } else { ink() }))
     };
@@ -203,7 +221,7 @@ fn incoming_card<S: 'static>(i: &Incoming) -> El {
         .child(answer("Done", Answer::Done, false)));
     let tag = (!i.label.is_empty()).then(|| chip(i.label.clone(), accent_soft(), accent_ink()).h(18.0).px(7.0));
     let ticket = i.ticket.as_ref().map(|k| chip(k.clone(), soft(), ink2()).h(18.0).px(7.0));
-    col().key("incoming").hit().w(370.0).padding(14.0).gap(4.0).radius(16.0).fill(c("#ffffffee"))
+    col().key("incoming").hit().w(370.0).padding(14.0).gap(4.0).radius(16.0).fill(c("#ffffffee")).transition(rise())
         .border(1.0, c("#14161c14")).shadow(20.0, 50.0, c("#14161c59"))
         .child(row().gap(7.0).items_center()
             .child(el().size(16.0, 16.0).radius(5.0).fill(pill_bg()).center().child(el().size(6.0, 6.0).radius(3.0).fill(accent())))
@@ -211,7 +229,7 @@ fn incoming_card<S: 'static>(i: &Incoming) -> El {
             .children(tag).children(ticket))
         .child(text(format!("{} · #{}", i.from, i.channel)).font(t(13.0, 600.0)).color(ink()))
         .child(text(i.text.clone()).font(t(13.0, 400.0)).color(ink()))
-        .child(row().pt(5.0).gap(8.0).items_center().child(wave(accent()).h(14.0)).child(text("Reading it aloud").font(t(11.5, 400.0)).color(ink2())))
+        .child(row().pt(5.0).gap(8.0).items_center().child(wave(accent(), true).h(14.0)).child(text("Reading it aloud").font(t(11.5, 400.0)).color(ink2())))
         .children(answers)
 }
 
@@ -220,10 +238,14 @@ fn pill(u: &Ui) -> El {
         return el().key("pill").size(64.0, 12.0).radius(6.0).fill(c("#2a2c31")).motion(rune::tok::motion::SNAPPY);
     }
     let (lead, color) = match u.phase {
-        Phase::Listening => (Some(wave(Color::WHITE)), Color::WHITE),
-        Phase::Asking | Phase::Preview => (Some(wave(accent())), accent()),
-        Phase::Thinking => (Some(el().size(14.0, 14.0).radius(7.0).border(2.0, c("#ffffff55"))), Color::WHITE),
-        Phase::Sent => (Some(el().size(18.0, 18.0).radius(9.0).fill(ok()).center().child(text("✓").font(t(11.0, 700.0)).color(Color::WHITE))), Color::WHITE),
+        Phase::Listening => (Some(wave(Color::WHITE, true)), Color::WHITE),
+        Phase::Asking | Phase::Preview => (Some(wave(accent(), false)), accent()),
+        // a ring with one bright dot going round it
+        Phase::Thinking => (Some(el().key("spinner").size(16.0, 16.0).radius(8.0).border(2.0, c("#ffffff33")).items_center()
+            .looping(LoopSpec::rotation(0.9))
+            .child(el().size(4.0, 4.0).mt(-1.0).radius(2.0).fill(Color::WHITE))), Color::WHITE),
+        Phase::Sent => (Some(el().key("sent").size(18.0, 18.0).radius(9.0).fill(ok()).center().transition(Transition::scale(0.5))
+            .child(text("✓").font(t(11.0, 700.0)).color(Color::WHITE))), Color::WHITE),
         Phase::Error => (None, c("#ff8a8a")),
         Phase::Idle | Phase::Incoming => unreachable!(),
     };
@@ -266,11 +288,6 @@ fn model_row(s: &AppState, m: &'static Model) -> El {
         .child(title)
         .child(text(format!("{} · {gb:.1} GB · {} GB+ RAM", m.note, m.min_ram_gb)).font(t(12.0, 400.0)).color(ink2()).truncate());
 
-    let button = |label: &str, dark: bool| {
-        row().h(30.0).px(14.0).radius(8.0).items_center().role("button").label(label).focusable(true)
-            .fill(if dark { ink() } else { soft() })
-            .child(text(label.to_string()).font(t(12.5, 600.0)).color(if dark { Color::WHITE } else { ink() }))
-    };
     let id = m.id;
     let action = if let Some(f) = s.progress.get(m.id) {
         col().w(96.0).gap(5.0).items_end()
@@ -286,22 +303,23 @@ fn model_row(s: &AppState, m: &'static Model) -> El {
         button("Download", true).key(format!("dl-{id}")).on_press(move |_: &mut AppState| crate::with_engine(|e| e.download(id)))
     };
 
-    row().key(format!("model-{id}")).w_full().px(14.0).py(12.0).gap(12.0).radius(10.0).items_center()
+    row().key(format!("model-{id}")).w_full().px(16.0).py(14.0).gap(14.0).radius(12.0).items_center().hover_border(c("#d4d6dc")).motion(rune::tok::motion::SNAPPY)
         .fill(if selected { c("#fffaf7") } else { Color::WHITE })
         .border(1.0, if selected { c("#ffd9c9") } else { line() })
         .child(info).child(action)
 }
 
 fn section(s: &AppState, title: &str, sub: &str, kind: Kind) -> El {
-    col().w_full().gap(8.0)
-        .child(col().gap(2.0).pb(2.0)
+    col().w_full().gap(10.0)
+        .child(col().gap(3.0).pb(6.0)
             .child(text(title.to_string()).font(t(13.0, 650.0)).color(ink()))
             .child(text(sub.to_string()).font(t(12.0, 400.0)).color(ink2())))
         .children(models::CATALOG.iter().filter(|m| m.kind == kind).map(|m| model_row(s, m)))
 }
 
 fn account_row(name: &str, sub: String, action: El, key: &str) -> El {
-    row().key(format!("acct-{key}")).w_full().px(14.0).py(12.0).gap(12.0).radius(10.0).items_center().fill(Color::WHITE).border(1.0, line())
+    row().key(format!("acct-{key}")).w_full().px(16.0).py(14.0).gap(14.0).radius(12.0).items_center().fill(Color::WHITE).border(1.0, line())
+        .hover_border(c("#d4d6dc")).motion(rune::tok::motion::SNAPPY)
         .child(col().grow(1.0).shrink().gap(3.0)
             .child(text(name.to_string()).font(t(14.0, 600.0)).color(ink()))
             .child(text(sub).font(t(12.0, 400.0)).color(ink2()).truncate()))
@@ -309,19 +327,14 @@ fn account_row(name: &str, sub: String, action: El, key: &str) -> El {
 }
 
 fn accounts(s: &AppState) -> El {
-    let btn = |label: &str, dark: bool| {
-        row().h(30.0).px(14.0).radius(8.0).items_center().role("button").label(label).focusable(true)
-            .fill(if dark { ink() } else { soft() })
-            .child(text(label.to_string()).font(t(12.5, 600.0)).color(if dark { Color::WHITE } else { ink() }))
-    };
     let chat_rows = chat::PROVIDERS.map(|p| {
         let name = chat::title(p);
         match (s.chats.get(p), s.connecting == Some(p)) {
             (_, true) => account_row(name, "Finish signing in in your browser…".into(), text("Waiting…").font(t(12.0, 500.0)).color(ink3()), p),
             (Some(who), _) => account_row(name, format!("Connected as {who}"),
-                btn("Disconnect", false).key(format!("{p}-disconnect")).on_press(move |_: &mut AppState| crate::with_engine(|e| e.disconnect_chat(p))), p),
+                button("Disconnect", false).key(format!("{p}-disconnect")).on_press(move |_: &mut AppState| crate::with_engine(|e| e.disconnect_chat(p))), p),
             (None, _) => account_row(name, "Send to channels, tag people".into(),
-                btn("Connect", true).key(format!("{p}-connect")).on_press(move |s: &mut AppState| {
+                button("Connect", true).key(format!("{p}-connect")).on_press(move |s: &mut AppState| {
                     if s.connecting.is_none() {
                         crate::with_engine(|e| e.connect_chat(p));
                     }
@@ -332,17 +345,17 @@ fn accounts(s: &AppState) -> El {
         let name = trackers::title(kind);
         let r = match (s.trackers.get(kind), s.form == Some(kind)) {
             (Some(label), _) => account_row(name, format!("Connected · {label}"),
-                btn("Disconnect", false).key(format!("{kind}-disconnect")).on_press(move |_: &mut AppState| crate::with_engine(|e| e.disconnect_tracker(kind))), kind),
+                button("Disconnect", false).key(format!("{kind}-disconnect")).on_press(move |_: &mut AppState| crate::with_engine(|e| e.disconnect_tracker(kind))), kind),
             (None, true) => account_row(name, "Create tickets, add to existing ones".into(),
-                btn("Cancel", false).key(format!("{kind}-cancel")).on_press(|s: &mut AppState| s.close_form()), kind),
+                button("Cancel", false).key(format!("{kind}-cancel")).on_press(|s: &mut AppState| s.close_form()), kind),
             (None, false) => account_row(name, "Create tickets, add to existing ones".into(),
-                btn("Connect", true).key(format!("{kind}-connect")).on_press(move |s: &mut AppState| { s.close_form(); s.form = Some(kind); }), kind),
+                button("Connect", true).key(format!("{kind}-connect")).on_press(move |s: &mut AppState| { s.close_form(); s.form = Some(kind); }), kind),
         };
         let form = (s.form == Some(kind) && !s.trackers.contains_key(kind)).then(|| tracker_form(s, kind));
-        col().w_full().gap(6.0).child(r).children(form)
+        col().w_full().gap(8.0).child(r).children(form)
     });
-    col().w_full().gap(8.0)
-        .child(col().gap(2.0).pb(2.0)
+    col().w_full().gap(10.0)
+        .child(col().gap(3.0).pb(6.0)
             .child(text("Accounts").font(t(13.0, 650.0)).color(ink()))
             .child(text("Sign-in stays on this laptop's keychain. We never store it.").font(t(12.0, 400.0)).color(ink2())))
         .children(chat_rows)
@@ -364,7 +377,7 @@ fn tracker_form(s: &AppState, kind: &'static str) -> El {
     });
     let n = fields.len();
     let save = row().key(format!("{kind}-save")).h(30.0).px(14.0).radius(8.0).items_center().role("button").label("Save").focusable(true)
-        .fill(if s.form_busy { ink3() } else { ink() })
+        .fill(if s.form_busy { ink3() } else { ink() }).hover_fill(if s.form_busy { ink3() } else { c("#2b2e36") })
         .child(text(if s.form_busy { "Checking…" } else { "Save" }).font(t(12.5, 600.0)).color(Color::WHITE))
         .on_press(move |s: &mut AppState| {
             if !s.form_busy {
@@ -373,7 +386,7 @@ fn tracker_form(s: &AppState, kind: &'static str) -> El {
             }
         });
     let err = s.form_error.as_ref().map(|e| text(e.clone()).key("form-error").font(t(12.0, 400.0)).color(c("#c23b3b")));
-    col().key(format!("{kind}-form")).w_full().padding(14.0).gap(10.0).radius(10.0).fill(soft())
+    col().key(format!("{kind}-form")).w_full().padding(16.0).gap(12.0).radius(12.0).fill(soft()).transition(Transition::offset(0.0, -6.0).combined(Transition::opacity()))
         .children(inputs)
         .children(err)
         .child(row().w_full().justify_between().items_center()
@@ -401,9 +414,10 @@ fn handoffs(s: &AppState) -> El {
                 .on_press_tx(move |_: &mut AppState, tx| { let _ = tx.open_url(&url); })
                 .child(text(key).font(t(11.5, 600.0)).color(ink()))
         });
-        let history = open.then(|| col().key(format!("history-{seq}")).pt(6.0).gap(3.0)
+        let history = open.then(|| col().key(format!("history-{seq}")).pt(6.0).gap(4.0).transition(Transition::offset(0.0, -4.0).combined(Transition::opacity()))
             .children(h.history.iter().map(|l| text(l.clone()).font(t(11.5, 400.0)).color(ink2()))));
-        col().key(format!("handoff-{seq}")).w_full().px(14.0).py(11.0).gap(4.0).radius(10.0).fill(Color::WHITE).border(1.0, line())
+        col().key(format!("handoff-{seq}")).w_full().px(16.0).py(13.0).gap(5.0).radius(12.0).fill(Color::WHITE).border(1.0, line())
+            .hover_border(c("#d4d6dc")).motion(rune::tok::motion::SNAPPY).animate_layout()
             .role("button").label(h.text.clone()).focusable(true)
             .on_press(move |s: &mut AppState| s.expanded = if s.expanded == Some(seq) { None } else { Some(seq) })
             .child(row().w_full().gap(10.0).items_center()
@@ -414,12 +428,12 @@ fn handoffs(s: &AppState) -> El {
             .children(history)
     });
     let empty = s.handoffs.is_empty().then(|| text("Nothing yet. Hold the hotkey and give someone a task.").font(t(12.0, 400.0)).color(ink3()));
-    col().w_full().gap(8.0)
-        .child(row().w_full().justify_between().items_end().pb(2.0)
-            .child(col().gap(2.0)
+    col().w_full().gap(10.0)
+        .child(row().w_full().justify_between().items_end().pb(6.0)
+            .child(col().gap(3.0)
                 .child(text("Handoffs").font(t(13.0, 650.0)).color(ink()))
                 .child(text("Who was asked what, and what happened. Kept 30 days.").font(t(12.0, 400.0)).color(ink2())))
-            .child(row().key("refresh").role("button").label("Refresh").focusable(true).h(26.0).px(10.0).radius(7.0).items_center().fill(soft())
+            .child(row().key("refresh").role("button").label("Refresh").focusable(true).h(28.0).px(12.0).radius(8.0).items_center().fill(soft()).hover_fill(line())
                 .on_press(|_: &mut AppState| crate::with_engine(|e| e.refresh_handoffs()))
                 .child(text("Refresh").font(t(12.0, 500.0)).color(ink()))))
         .children(empty)
@@ -436,17 +450,19 @@ pub fn app_view(s: &AppState, _: &mut Cx<AppState>) -> El {
         .child(col().gap(2.0).shrink()
             .child(text("Nemo").font(t(18.0, 700.0)).color(ink()))
             .child(text(s.status.clone()).key("status").font(t(12.0, 400.0)).color(if s.ready { ok() } else { ink2() }).truncate()));
-    let body = col().w_full().gap(22.0)
+    let body = col().w_full().gap(34.0)
         .child(handoffs(s))
         .child(accounts(s))
         .child(section(s, "Voice to text", "Runs on this laptop. Your voice never leaves it.", Kind::Stt))
         .child(section(s, "AI model", "Writes and translates your message, locally.", Kind::Llm));
     col().w_full().h_full().fill(c("#fafafb"))
-        .child(col().w_full().px(24.0).pt(22.0).pb(14.0).child(header))
+        // the native traffic lights sit in the top 28pt of this full-size-content window
+        .child(col().w_full().px(28.0).pt(46.0).pb(18.0).child(header))
         .child(el().w_full().h(1.0).fill(line()))
         .child(col().key("models").w_full().grow(1.0).min_h(0.0).scroll(rune::ScrollSpec { stick_bottom: false })
-            .child(col().w_full().px(24.0).py(18.0).child(body)))
-        .child(row().w_full().px(24.0).py(12.0).justify_between().items_center()
+            .child(col().w_full().px(28.0).pt(24.0).pb(32.0).child(body)))
+        .child(el().w_full().h(1.0).fill(line()))
+        .child(row().w_full().px(28.0).py(14.0).gap(16.0).justify_between().items_center()
             .child(text(format!("This laptop: {} GB RAM", s.ram_gb)).font(t(12.0, 400.0)).color(ink3()))
             .child(text("Close this window; Nemo keeps running").font(t(12.0, 400.0)).color(ink3())))
 }

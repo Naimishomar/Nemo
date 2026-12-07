@@ -450,7 +450,8 @@ impl Engine {
 
     fn show(&self, phase: Phase, text: impl Into<String>, preview: Option<Preview>) {
         let text = text.into();
-        self.ui.update(move |u, _| {
+        self.ui.update(move |u, tx| {
+            tx.animated(); // engine updates aren't input, so ask for the card and pill motion explicitly
             u.phase = phase;
             u.text = text;
             u.preview = preview;
@@ -465,7 +466,8 @@ impl Engine {
         let shown: Vec<String> = options.iter().take(MAX_SHOWN).map(|o| o.label(platforms)).collect();
         s.question = Some(options);
         let text = prompt.to_string();
-        self.ui.update(move |u, _| {
+        self.ui.update(move |u, tx| {
+            tx.animated(); // engine updates aren't input, so ask for the card and pill motion explicitly
             u.phase = Phase::Asking;
             u.text = text;
             u.preview = None;
@@ -1099,7 +1101,8 @@ impl Engine {
                     ticket: Some(d.ticket_key.clone()).filter(|k| !k.is_empty()),
                     answerable,
                 };
-                self.ui.update(move |u, _| {
+                self.ui.update(move |u, tx| {
+            tx.animated(); // engine updates aren't input, so ask for the card and pill motion explicitly
                     u.phase = Phase::Incoming;
                     u.incoming = Some(inc);
                 });
