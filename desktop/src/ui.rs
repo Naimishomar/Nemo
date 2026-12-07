@@ -98,7 +98,7 @@ const PAGES: [(Page, &str, &str); 7] = [
     (Page::Home, "Home", "Set up, and what Nemo did for you lately."),
     (Page::Handoffs, "Handoffs", "Who was asked what, and what happened. Kept 30 days."),
     (Page::Dictionary, "Dictionary", "Names and words Nemo should always hear and spell right."),
-    (Page::Style, "Style", "How typed text reads, and which language handoffs go in."),
+    (Page::Style, "Style", "Languages, and how typed text reads."),
     (Page::Shortcuts, "Shortcuts", "Hold one and speak. Two keys, so Nemo always knows which you meant."),
     (Page::Models, "Models", "Speech-to-text and the AI model. Both run on this laptop."),
     (Page::Accounts, "Accounts", "Chat apps for messages, trackers for tickets. Sign-in stays in this laptop's keychain."),
@@ -664,8 +664,14 @@ fn style(s: &AppState) -> El {
             .child(text(label).font(t(13.0, if on { 600.0 } else { 500.0 })).color(if on { ink() } else { ink2() }));
         if on { b.fill(Color::WHITE).shadow(1.0, 2.0, c("#00000014")) } else { b.hover_fill(c("#ffffffaa")).on_press(move |_: &mut AppState| crate::with_engine(|e| e.set_default_lang(code))) }
     }));
+    const SPEAKS: [(&str, &str, &str); 2] = [
+        ("en", "English", "Send it? · Which group should I send it to?"),
+        ("hinglish", "Hinglish", "Bhej doon? · Kis group me bhejun?"),
+    ];
+    let speaks = SPEAKS.map(|(id, title, sub)| choice(format!("ui-lang-{id}"), title, sub, s.settings.ui_lang == id, move |_| crate::with_engine(|e| e.set_ui_lang(id))));
     let heard = HEARD.map(|(id, title, sub)| choice(format!("heard-{id}"), title, sub, s.settings.stt_lang == id, move |_| crate::with_engine(|e| e.set_stt_lang(id))));
     col().w_full().gap(30.0)
+        .child(col().w_full().gap(10.0).child(subhead("Nemo talks to you in", "Its questions, the pill, what it reads aloud and the reminders it posts.")).children(speaks))
         .child(col().w_full().gap(10.0).child(subhead("Typed text", "For type by voice. Handoff messages are always written for the person receiving them.")).children(styles))
         .child(col().w_full().gap(10.0).child(subhead("Handoffs go in", "The language a handoff is sent in unless you say another (\"English me bhejna\").")).child(langs))
         .child(col().w_full().gap(10.0).child(subhead("You speak", "Tells speech-to-text what to expect. Changing it reloads the voice model.")).children(heard))

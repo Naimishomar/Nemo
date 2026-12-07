@@ -133,11 +133,13 @@ pub struct Settings {
     pub words: Vec<String>,
     /// how dictated text is typed: raw | clean | polished
     pub style: String,
+    /// the language Nemo talks to the user in (pill, read-aloud, reminders): en | hinglish
+    pub ui_lang: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { stt: None, llm: None, hotkey: "alt+space".into(), dictate_hotkey: "alt+shift+space".into(), default_lang: "hinglish".into(), stt_lang: "en".into(), words: vec![], style: "clean".into() }
+        Self { stt: None, llm: None, hotkey: "alt+space".into(), dictate_hotkey: "alt+shift+space".into(), default_lang: "hinglish".into(), stt_lang: "en".into(), words: vec![], style: "clean".into(), ui_lang: "hinglish".into() }
     }
 }
 

@@ -594,6 +594,15 @@ impl Engine {
         }
     }
 
+    /// The app's own words in the language the user chose: `en`, else Hinglish.
+    fn l(&self, en: impl Into<String>, hinglish: impl Into<String>) -> String {
+        if self.settings().ui_lang == "en" { en.into() } else { hinglish.into() }
+    }
+
+    pub fn set_ui_lang(&self, lang: &'static str) {
+        self.change_settings(|s| s.ui_lang = lang.into());
+    }
+
     /// Changes a setting, saves it and shows it in the window.
     fn change_settings(&self, f: impl FnOnce(&mut Settings)) {
         let mut s = self.settings.lock().unwrap();
@@ -720,7 +729,7 @@ impl Engine {
     /// Dictation hotkey down: listen, then type what was said where the cursor is.
     pub fn press_dictate(&self) {
         self.dictating.store(true, Ordering::SeqCst);
-        self.show(Phase::Listening, "Bolo, main type karta hoon", None);
+        self.show(Phase::Listening, self.l("Speak; I'll type it", "Bolo, main type karta hoon"), None);
         let _ = self.mic.lock().unwrap().send(Mic::Start);
     }
 
@@ -772,13 +781,13 @@ impl Engine {
         if audio.len() < 16_000 * 3 / 10 {
             // under 0.3s: an accidental tap, go back to where we were
             return Ok(match preview {
-                Some(p) => self.show(Phase::Preview, "Bhej doon?", Some(p)),
+                Some(p) => self.show(Phase::Preview, self.l("Send it?", "Bhej doon?"), Some(p)),
                 None => self.show(Phase::Idle, "", None),
             });
         }
         let brain = self.brain.read().await;
         let Some(brain) = brain.as_ref() else {
-            self.show(Phase::Error, "Models abhi load nahi hue, settings dekho", None);
+            self.show(Phase::Error, self.l("Models aren't loaded yet; open Models in Nemo", "Models abhi load nahi hue, settings dekho"), None);
             if let Some(a) = self.app.get() {
                 a.open();
             }
@@ -791,7 +800,7 @@ impl Engine {
             if let Some(a) = self.app.get() {
                 a.open();
             }
-            return Err(anyhow!(NO_CHAT));
+            return Err(anyhow!(self.l(NO_CHAT_EN, NO_CHAT)));
         }
         self.show(Phase::Thinking, "", preview.clone());
 
@@ -800,7 +809,7 @@ impl Engine {
         let text = tokio::task::spawn_blocking(move || stt.transcribe(&audio, &words)).await??;
         eprintln!("[nemo] stt {:?}: {text:?}", t.elapsed());
         if text.is_empty() {
-            self.ask("Sunai nahi diya, dobara bolo", preview);
+            self.ask(&self.l("Didn't catch that; say it again", "Sunai nahi diya, dobara bolo"), preview);
             return Ok(());
         }
         self.show(Phase::Thinking, text.clone(), preview);
@@ -815,7 +824,7 @@ impl Engine {
     async fn dictate(&self, brain: &Brain, audio: Vec<f32>) -> Result<()> {
         if !screen::trusted() {
             screen::open_settings();
-            return Err(anyhow!("Type karne ke liye Nemo ko Accessibility permission do"));
+            return Err(anyhow!(self.l("Allow Nemo in Accessibility settings to type for you", "Type karne ke liye Nemo ko Accessibility permission do")));
         }
         self.show(Phase::Thinking, "", None);
         let settings = self.settings();
@@ -838,7 +847,7 @@ impl Engine {
             a.dictations.insert(0, text);
             a.dictations.truncate(20);
         });
-        self.show(Phase::Sent, "Likh diya", None);
+        self.show(Phase::Sent, self.l("Typed", "Likh diya"), None);
         tokio::time::sleep(Duration::from_millis(1200)).await;
         self.show(Phase::Idle, "", None);
         Ok(())
@@ -847,7 +856,7 @@ impl Engine {
     async fn process(self: &Arc<Self>, llm: &Arc<llm::Llm>, text: String) -> Result<()> {
         let chats = self.chats();
         if chats.is_empty() {
-            return Err(anyhow!(NO_CHAT));
+            return Err(anyhow!(self.l(NO_CHAT_EN, NO_CHAT)));
         }
         let trackers = self.trackers();
         let mut s = self.session.lock().await;
@@ -881,7 +890,7 @@ impl Engine {
                         d.message = translate(llm, &d.intent, &d.language).await?;
                         let p = d.preview(&trackers);
                         drop(s);
-                        self.ask("Bhej doon?", Some(p));
+                        self.ask(&self.l("Send it?", "Bhej doon?"), Some(p));
                         return Ok(());
                     }
                     s.draft = None; // a correction: re-read the whole conversation below
@@ -971,7 +980,11 @@ impl Engine {
                 many => {
                     let first = |u: &chat::User| u.name.split_whitespace().next().unwrap_or_default().to_string();
                     let same = many.iter().all(|(_, u)| first(u) == first(many[0].1));
-                    let prompt = if same { format!("{} {} hain, kaun sa?", many.len(), first(many[0].1)) } else { "Kisko bhejun?".into() };
+                    let prompt = if same {
+                        self.l(format!("{} people named {}. Which one?", many.len(), first(many[0].1)), format!("{} {} hain, kaun sa?", many.len(), first(many[0].1)))
+                    } else {
+                        self.l("Who should I send it to?", "Kisko bhejun?")
+                    };
                     let options = many.iter().map(|(p, u)| Choice::Person(p, (*u).clone())).collect();
                     return self.ask_choice(&mut s, &prompt, options);
                 }
@@ -1001,12 +1014,12 @@ impl Engine {
                 if let Some(a) = self.app.get() {
                     a.open();
                 }
-                return Err(anyhow!("Pehle Plane, Jira ya Linear connect karo"));
+                return Err(anyhow!(self.l("Connect Plane, Jira or Linear first", "Pehle Plane, Jira ya Linear connect karo")));
             }
             match usable.iter().find_map(|(i, t)| route::project(&said, &t.projects).map(|p| (*i, p.clone()))) {
                 Some((tracker, project)) => s.ticket = Some(TicketPlan::New { tracker, project }),
                 None => {
-                    self.ask("Kis project me ticket banau?", None);
+                    self.ask(&self.l("Which project should the ticket go in?", "Kis project me ticket banau?"), None);
                     return Ok(());
                 }
             }
@@ -1019,10 +1032,10 @@ impl Engine {
                 let mut options: Vec<Choice> = c.channels_with(&u.id).into_iter().map(|ch| Choice::Channel(p, ch)).collect();
                 let first = u.name.split_whitespace().next().unwrap_or_default().to_string();
                 let prompt = match (options.is_empty(), c.can_dm()) {
-                    (false, true) => format!("{first} ko kis group me tag karun? Ya DM?"),
-                    (false, false) => format!("{first} ko kis group me tag karun?"),
-                    (true, true) => format!("{first} aapke kisi group me nahi hai. DM karun, ya group ka naam bolo?"),
-                    (true, false) => format!("{first} aapke kisi group me nahi hai. Group ka naam bolo"),
+                    (false, true) => self.l(format!("Which group should I tag {first} in? Or DM?"), format!("{first} ko kis group me tag karun? Ya DM?")),
+                    (false, false) => self.l(format!("Which group should I tag {first} in?"), format!("{first} ko kis group me tag karun?")),
+                    (true, true) => self.l(format!("{first} isn't in any of your groups. DM them, or say a group?"), format!("{first} aapke kisi group me nahi hai. DM karun, ya group ka naam bolo?")),
+                    (true, false) => self.l(format!("{first} isn't in any of your groups. Say a group name."), format!("{first} aapke kisi group me nahi hai. Group ka naam bolo")),
                 };
                 if c.can_dm() {
                     options.push(Choice::Dm);
@@ -1030,8 +1043,8 @@ impl Engine {
                 return self.ask_choice(&mut s, &prompt, options);
             }
             let options: Vec<Choice> = groups.iter().map(|(p, ch)| Choice::Channel(p, (*ch).clone())).collect();
-            let prompt = if s.everyone { "Sabko kis group me bolun?" } else { "Kis group me bhejun?" };
-            return self.ask_choice(&mut s, prompt, options);
+            let prompt = if s.everyone { self.l("Tell everyone in which group?", "Sabko kis group me bolun?") } else { self.l("Which group should I send it to?", "Kis group me bhejun?") };
+            return self.ask_choice(&mut s, &prompt, options);
         }
         let Some(chat) = s.chat else {
             self.ask("Slack, Teams, Google Chat ya Discord?", None);
@@ -1085,7 +1098,7 @@ impl Engine {
         let p = d.preview(&trackers);
         s.draft = Some(d);
         drop(s);
-        self.ask("Bhej doon?", Some(p));
+        self.ask(&self.l("Send it?", "Bhej doon?"), Some(p));
         Ok(())
     }
 
@@ -1093,16 +1106,16 @@ impl Engine {
     /// selection read at the hotkey, else ⌘C into the focused app.
     async fn grab(&self, said: &str) -> Result<String> {
         if route::copied(said) {
-            return screen::clipboard().ok_or_else(|| anyhow!("Clipboard khaali hai"));
+            return screen::clipboard().ok_or_else(|| anyhow!(self.l("The clipboard is empty", "Clipboard khaali hai")));
         }
         if let Some(t) = self.selection.lock().unwrap().clone() {
             return Ok(t);
         }
         if !screen::trusted() {
             screen::open_settings();
-            return Err(anyhow!("Screen ka text padhne ke liye Nemo ko Accessibility permission do"));
+            return Err(anyhow!(self.l("Allow Nemo in Accessibility settings to read the screen", "Screen ka text padhne ke liye Nemo ko Accessibility permission do")));
         }
-        tokio::task::spawn_blocking(screen::copy_selection).await?.ok_or_else(|| anyhow!("Pehle text select karo, phir bolo"))
+        tokio::task::spawn_blocking(screen::copy_selection).await?.ok_or_else(|| anyhow!(self.l("Select some text first, then speak", "Pehle text select karo, phir bolo")))
     }
 
     async fn send(self: &Arc<Self>) -> Result<()> {
@@ -1110,7 +1123,7 @@ impl Engine {
         let d = s.draft.take().ok_or_else(|| anyhow!("nothing to send"))?;
         let c = self.chat(d.chat).ok_or_else(|| anyhow!("{} disconnected", chat::title(d.chat)))?;
         let me = c.auth.account().await.user_name;
-        self.show(Phase::Thinking, "Bhej raha hoon…", Some(d.preview(&self.trackers())));
+        self.show(Phase::Thinking, self.l("Sending…", "Bhej raha hoon…"), Some(d.preview(&self.trackers())));
 
         let ticket = match &d.ticket {
             None => None,
@@ -1189,9 +1202,9 @@ impl Engine {
     /// The owner's answer to a task, by button or voice.
     async fn answer(self: &Arc<Self>, provider: &'static str, seq: u64, a: Answer, note: &str) {
         let (kind, said) = match a {
-            Answer::Accept => (pb::AckKind::Accepted, "Accept kar diya"),
-            Answer::Busy => (pb::AckKind::Busy, "Bata diya ki busy ho"),
-            Answer::Done => (pb::AckKind::Done, "Done mark kar diya"),
+            Answer::Accept => (pb::AckKind::Accepted, self.l("Accepted", "Accept kar diya")),
+            Answer::Busy => (pb::AckKind::Busy, self.l("Told them you're busy", "Bata diya ki busy ho")),
+            Answer::Done => (pb::AckKind::Done, self.l("Marked done", "Done mark kar diya")),
         };
         self.links[provider].relay.ack(seq, kind, note);
         *self.last_incoming.lock().unwrap() = None;
@@ -1246,7 +1259,7 @@ impl Engine {
         let trackers = self.trackers();
         self.show(Phase::Thinking, "", Some(d.preview(&trackers)));
         d.message = translate(&brain.llm, &d.intent, &d.language).await?;
-        self.show(Phase::Preview, "Bhej doon?", Some(d.preview(&trackers)));
+        self.show(Phase::Preview, self.l("Send it?", "Bhej doon?"), Some(d.preview(&trackers)));
         Ok(())
     }
 
@@ -1265,9 +1278,9 @@ impl Engine {
                     *self.last_incoming.lock().unwrap() = Some((provider, d.seq, Instant::now()));
                 }
                 let (label, line) = match kind {
-                    pb::DeliveryKind::Reminder => ("Reminder", format!("Yaad dila raha hoon, {} ka kaam: {}", d.from_name, d.text)),
-                    pb::DeliveryKind::Escalation => ("Escalation", format!("{} ka kaam abhi tak accept nahi hua: {}", d.from_name, d.text)),
-                    pb::DeliveryKind::Message => ("", format!("{} ne kaha: {}", d.from_name, d.text)),
+                    pb::DeliveryKind::Reminder => ("Reminder", self.l(format!("Reminder of {}'s task: {}", d.from_name, d.text), format!("Yaad dila raha hoon, {} ka kaam: {}", d.from_name, d.text))),
+                    pb::DeliveryKind::Escalation => ("Escalation", self.l(format!("{}'s task isn't accepted yet: {}", d.from_name, d.text), format!("{} ka kaam abhi tak accept nahi hua: {}", d.from_name, d.text))),
+                    pb::DeliveryKind::Message => ("", self.l(format!("{} says: {}", d.from_name, d.text), format!("{} ne kaha: {}", d.from_name, d.text))),
                 };
                 let inc = Incoming {
                     provider,
@@ -1316,24 +1329,24 @@ impl Engine {
         let note = if r.note.is_empty() { String::new() } else { format!(": {}", r.note) };
         let thread = (!task.chat_message_id.is_empty()).then_some(task.chat_message_id.as_str());
         let (line, speak) = match pb::AckKind::try_from(r.kind) {
-            Ok(pb::AckKind::Delivered) => (format!("{by} tak pahunch gaya"), false),
-            Ok(pb::AckKind::Heard) => (format!("{by} ne sun liya"), false),
-            Ok(pb::AckKind::Accepted) => (format!("{by} ne accept kiya{note}"), true),
-            Ok(pb::AckKind::Busy) => (format!("{by} abhi busy hai{note}"), true),
-            Ok(pb::AckKind::Done) => (format!("{by}: kaam ho gaya{note}"), true),
+            Ok(pb::AckKind::Delivered) => (self.l(format!("Delivered to {by}"), format!("{by} tak pahunch gaya")), false),
+            Ok(pb::AckKind::Heard) => (self.l(format!("{by} heard it"), format!("{by} ne sun liya")), false),
+            Ok(pb::AckKind::Accepted) => (self.l(format!("{by} accepted{note}"), format!("{by} ne accept kiya{note}")), true),
+            Ok(pb::AckKind::Busy) => (self.l(format!("{by} is busy{note}"), format!("{by} abhi busy hai{note}")), true),
+            Ok(pb::AckKind::Done) => (self.l(format!("{by}: done{note}"), format!("{by}: kaam ho gaya{note}")), true),
             Ok(pb::AckKind::Reminded) => {
                 // The reminder also goes in the chat thread, for owners who don't run Nemo.
                 if let Some(ts) = thread {
                     c.post(&task.chat_channel_id, Mention::User(&c.user(&r.by)), &format!("Reminder: {}", task.text), Some(ts)).await?;
                 }
-                (format!("{by} ko yaad dilaya"), false)
+                (self.l(format!("Reminded {by}"), format!("{by} ko yaad dilaya")), false)
             }
             Ok(pb::AckKind::Escalated) => {
                 if let Some(ts) = thread {
                     let owners: Vec<String> = task.to.iter().map(|u| c.name(u)).collect();
-                    c.post(&task.chat_channel_id, Mention::User(&c.user(&r.by)), &format!("{} ne abhi tak jawab nahi diya: {}", owners.join(", "), task.text), Some(ts)).await?;
+                    c.post(&task.chat_channel_id, Mention::User(&c.user(&r.by)), &self.l(format!("{} hasn't replied yet: {}", owners.join(", "), task.text), format!("{} ne abhi tak jawab nahi diya: {}", owners.join(", "), task.text)), Some(ts)).await?;
                 }
-                (format!("{by} ko escalate kiya"), true)
+                (self.l(format!("Escalated to {by}"), format!("{by} ko escalate kiya")), true)
             }
             _ => return Ok(()),
         };
@@ -1410,6 +1423,7 @@ fn say(text: &str) {
 }
 
 const NO_CHAT: &str = "Pehle Slack, Teams, Google Chat ya Discord connect karo";
+const NO_CHAT_EN: &str = "Connect Slack, Teams, Google Chat or Discord first";
 
 const TITLE_PROMPT: &str = "Write a short ticket title in English (at most 8 words) for this request. No quotes, no trailing period. Output only the title.";
 
