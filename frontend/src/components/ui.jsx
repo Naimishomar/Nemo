@@ -118,8 +118,8 @@ export function Table({ head, rows, min = 560 }) {
     <div className="mt-8 overflow-x-auto">
       <table className="w-full border-collapse text-[15px]" style={{ minWidth: min }}>
         <thead><tr>{head.map(h => <th key={h} className="border-b border-cream/10 px-3.5 py-4 text-left text-[12.5px] font-semibold uppercase tracking-[.1em] text-cream/40">{h}</th>)}</tr></thead>
-        <tbody>{rows.map(r => (
-          <tr key={r[0]}>{r.map((c, i) => <td key={i} className={`border-b border-cream/10 px-3.5 py-4 align-top ${i === 0 ? 'font-medium text-cream' : 'text-cream/65'}`}>{c}</td>)}</tr>
+        <tbody>{rows.map((r, n) => (
+          <tr key={n}>{r.map((c, i) => <td key={i} className={`border-b border-cream/10 px-3.5 py-4 align-top ${i === 0 ? 'font-medium text-cream' : 'text-cream/65'}`}>{c}</td>)}</tr>
         ))}</tbody>
       </table>
     </div>

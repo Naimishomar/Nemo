@@ -1,5 +1,6 @@
 import { Page } from '../components/Chrome.jsx'
 import { BAND, Block, CTA, PageHero, Reveal, Table } from '../components/ui.jsx'
+import { BrandMark } from '../components/Brands.jsx'
 
 const CHAT = [
   { name: 'Slack', how: 'Posts from your own account', notes: ['Channels, private groups and DMs', 'Tag a person, or @channel for everyone', 'Reminders arrive in the same thread'] },
@@ -12,7 +13,7 @@ const TRACKERS = [
   ['Jira', 'Create, assign, comment', 'API token'],
   ['Linear', 'Create, assign, comment', 'API key'],
   ['Plane', 'Create, assign, comment', 'API key'],
-]
+].map(([n, ...rest]) => [<span key={n} className="flex items-center gap-2.5"><BrandMark name={n} className="size-5 flex-none" />{n}</span>, ...rest])
 
 export default function Integrations() {
   return (
@@ -26,7 +27,7 @@ export default function Integrations() {
           {CHAT.map((c, i) => (
             <Reveal key={c.name} delay={(i % 2) * 70} className="flex flex-col rounded-[28px] border border-cream/10 bg-bg2 p-8">
               <div className="flex items-center justify-between gap-4">
-                <h3 className="text-[26px] font-semibold tracking-[-.02em]">{c.name}</h3>
+                <h3 className="flex items-center gap-3 text-[26px] font-semibold tracking-[-.02em]"><BrandMark name={c.name} className="size-8 flex-none" />{c.name}</h3>
                 <span className="rounded-full bg-[#1f9d63]/15 px-3 py-1 text-[12.5px] font-semibold text-[#3fbf80]">Available</span>
               </div>
               <p className="mt-1 text-[15px] text-cream/65">{c.how}</p>

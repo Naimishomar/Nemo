@@ -3,6 +3,7 @@ import { Page } from '../components/Chrome.jsx'
 import { Accent, AppleLogo, BAND, Button, CARD, Code, GITHUB, H2, Kicker, Lead, Reveal, Wrap } from '../components/ui.jsx'
 import { Chip, Incoming, Options, Pill, Preview } from '../components/AppUI.jsx'
 import Demo from '../components/Demo.jsx'
+import { BrandMark } from '../components/Brands.jsx'
 
 
 export default function Home() {
@@ -63,13 +64,21 @@ function Works() {
     <section id="works" className="pb-[30px] pt-[72px] text-center">
       <Wrap>
         <div className="mb-[26px] text-[13px] uppercase tracking-[.12em] text-cream/40">Works where your team already talks</div>
-        <div className="flex flex-wrap justify-center gap-x-7 gap-y-3 text-lg font-semibold tracking-[-.02em] text-cream/50 sm:gap-x-[46px] sm:text-[22px]">
-          {['Slack', 'Microsoft Teams', 'Google Chat', 'Discord'].map(m => <span key={m} className="transition-colors hover:text-cream">{m}</span>)}
-          <i className="w-px self-stretch bg-cream/15 max-sm:hidden" />
-          {['Jira', 'Linear', 'Plane'].map(m => <span key={m} className="transition-colors hover:text-cream">{m}</span>)}
+        <div className="flex flex-wrap items-center justify-center gap-x-8 gap-y-5 text-[17px] font-semibold tracking-[-.015em] text-cream/60 sm:gap-x-11 sm:text-[19px]">
+          {['Slack', 'Microsoft Teams', 'Google Chat', 'Discord'].map(m => <Mark key={m} name={m} />)}
+          <i className="h-8 w-px bg-cream/15 max-sm:hidden" />
+          {['Jira', 'Linear', 'Plane'].map(m => <Mark key={m} name={m} />)}
         </div>
       </Wrap>
     </section>
+  )
+}
+
+function Mark({ name }) {
+  return (
+    <span className="flex items-center gap-2.5 transition-colors hover:text-cream">
+      <BrandMark name={name} className="size-[26px] flex-none text-cream" />{name}
+    </span>
   )
 }
 
