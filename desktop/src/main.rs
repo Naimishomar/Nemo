@@ -10,6 +10,7 @@ mod llm;
 mod models;
 mod relay;
 mod route;
+mod screen;
 mod stt;
 mod trackers;
 mod ui;

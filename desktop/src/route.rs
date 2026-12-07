@@ -178,6 +178,19 @@ pub fn ticket_key(text: &str, keys: &[&str]) -> Option<String> {
     })
 }
 
+/// "ye message …", "jo select kiya hai …": the message is the text selected on screen, not speech.
+pub fn on_screen(text: &str) -> bool {
+    has_phrase(&norm(text), &[
+        "ye message", "yeh message", "is message", "ye wala message", "ye text", "yeh text", "is text", "ye para", "is para", "selected", "select kiya", "jo select",
+        "highlighted", "screen pe", "screen par", "screen me", "screen mein", "this message", "this text", "this paragraph",
+    ]) || copied(text)
+}
+
+/// "jo copy kiya hai": take the clipboard instead of the selection.
+pub fn copied(text: &str) -> bool {
+    has_phrase(&norm(text), &["copy kiya", "copied", "clipboard", "jo copy"])
+}
+
 pub fn urgent(text: &str) -> bool {
     has_phrase(&norm(text), &["urgent", "jaldi", "asap", "turant", "emergency", "critical", "abhi ke abhi"])
 }
@@ -684,6 +697,12 @@ mod tests {
         ];
         let failed: Vec<String> = cases.iter().filter(|(s, want)| m(s).as_deref() != *want).map(|(s, want)| format!("{s:?}: got {:?}, want {want:?}", m(s))).collect();
         assert!(failed.is_empty(), "{} of {} wrong:\n{}", failed.len(), cases.len(), failed.join("\n"));
+
+        assert!(on_screen("ye message ticket bana ke DEVOPS me Anubhav ko assign kar do"));
+        assert!(on_screen("jo select kiya hai wo Aman ko bhej do"));
+        assert!(on_screen("jo copy kiya hai wo devops me bhejo") && copied("jo copy kiya hai wo devops me bhejo"));
+        assert!(!on_screen("Aman ko bolo staging deploy kar de"));
+        assert!(!copied("ye message Aman ko bhejo"));
 
         assert_eq!(title("Staging deploy kar do."), "Staging deploy kar do");
         assert_eq!(title("Please review my PR."), "Review my PR");

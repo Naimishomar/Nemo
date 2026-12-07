@@ -7,7 +7,7 @@ use crate::route::Answer;
 use crate::trackers::{self, Project, Tracker};
 use crate::ui::{AppState, Cmd, HandoffRow, Incoming, Phase, Preview, Ui};
 use crate::chat::{self, Chat, Mention};
-use crate::{accounts, audio, config::Config, llm, pb, relay, route, stt};
+use crate::{accounts, audio, config::Config, llm, pb, relay, route, screen, stt};
 use std::collections::HashMap;
 use anyhow::{anyhow, Result};
 use rune::{AppHandle, OverlayHandle};
@@ -114,6 +114,8 @@ impl Choice {
 /// The card lists this many; any other option can still be picked by saying its name.
 const MAX_SHOWN: usize = 6;
 
+type Spec = (String, tokio::task::JoinHandle<Result<Option<String>>>);
+
 #[derive(Default)]
 struct Session {
     turns: Vec<String>,
@@ -123,6 +125,11 @@ struct Session {
     everyone: bool,
     /// the open "kaun sa?" question
     question: Option<Vec<Choice>>,
+    /// the message being pulled out of what was said so far, started before any question is
+    /// asked so the answer to it doesn't wait on the model
+    spec: Option<Spec>,
+    /// the text selected on screen, once the speaker said "ye message …"
+    screen: Option<String>,
     recipient: Option<chat::User>,
     escalate: Option<chat::User>,
     language: Option<String>,
@@ -162,6 +169,8 @@ pub struct Engine {
     trackers: StdRwLock<Vec<Arc<Tracker>>>,
     /// the task last shown to us, answerable by voice for a few minutes
     last_incoming: Mutex<Option<(&'static str, u64, Instant)>>,
+    /// what was selected in the focused app when the hotkey went down
+    selection: Arc<Mutex<Option<String>>>,
 }
 
 struct Link {
@@ -190,6 +199,7 @@ impl Engine {
             settings: Mutex::new(Settings::load()),
             trackers: StdRwLock::new(vec![]),
             last_incoming: Mutex::new(None),
+            selection: Default::default(),
         });
         let me = e.clone();
         std::thread::Builder::new().name("nemo-mic".into()).spawn(move || me.mic_worker(mic_rx))?;
@@ -573,6 +583,11 @@ impl Engine {
         let t = Instant::now();
         let preview = self.session.try_lock().ok().and_then(|s| s.draft.as_ref().map(|d| d.preview(&self.trackers())));
         self.show(Phase::Listening, "", preview);
+        // Read the selection now, while the speaker's app still has focus. Off the UI thread: a slow
+        // app answers Accessibility in up to 0.3s.
+        let selection = self.selection.clone();
+        *selection.lock().unwrap() = None;
+        std::thread::spawn(move || *selection.lock().unwrap() = screen::selected());
         let _ = self.mic.lock().unwrap().send(Mic::Start);
         eprintln!("[nemo] hotkey→pill {:?}", t.elapsed());
     }
@@ -717,6 +732,20 @@ impl Engine {
             s.turns.push(text.clone());
         }
         let said = s.turns.join("\n");
+        if s.screen.is_none() && route::on_screen(&said) {
+            s.screen = Some(self.grab(&said).await?);
+            if let Some((_, h)) = s.spec.take() {
+                h.abort();
+            }
+        }
+        // Start pulling the message out now; if a question comes next, it is ready by the answer.
+        if s.screen.is_none() && s.spec.as_ref().is_none_or(|(k, _)| *k != said) {
+            if let Some((_, h)) = s.spec.take() {
+                h.abort();
+            }
+            let (llm, t) = (llm.clone(), said.clone());
+            s.spec = Some((said.clone(), tokio::spawn(async move { extract(&llm, &t).await })));
+        }
 
         // Routing is deterministic and runs before any model call, so a missing answer costs no model time.
         let (_, tail) = route::split_escalation(&said);
@@ -828,16 +857,36 @@ impl Engine {
             self.ask("Slack, Teams, Google Chat ya Discord?", None);
             return Ok(());
         };
-        // The message is pulled out by rules (route::message), not the model: who, where, ticket and
-        // follow-up words are dropped, the rest is what to send.
-        let mut names: Vec<&str> = chats.values().flat_map(|c| c.channels.iter().map(|ch| ch.name.as_str()).chain(c.users.iter().map(|u| u.name.as_str()))).collect();
-        names.extend(trackers.iter().flat_map(|t| t.projects.iter().flat_map(|p| [p.key.as_str(), p.name.as_str()])));
-        let Some(intent) = route::message(&said, &names) else {
+        let intent = match s.screen.clone() {
+            Some(text) => Some(refine(llm, &text).await?),
+            None => {
+                let spoken = match s.spec.take() {
+                    Some((k, h)) if k == said => h.await.map_err(anyhow::Error::from).and_then(|r| r),
+                    Some((_, h)) => {
+                        h.abort();
+                        extract(llm, &said).await
+                    }
+                    None => extract(llm, &said).await,
+                };
+                spoken.or_else(|e| {
+                    // the model is down: the rules still get the message out
+                    eprintln!("[nemo] model extract failed, using rules: {e:#}");
+                    let mut names: Vec<&str> = chats.values().flat_map(|c| c.channels.iter().map(|ch| ch.name.as_str()).chain(c.users.iter().map(|u| u.name.as_str()))).collect();
+                    names.extend(trackers.iter().flat_map(|t| t.projects.iter().flat_map(|p| [p.key.as_str(), p.name.as_str()])));
+                    Ok::<_, anyhow::Error>(route::message(&said, &names))
+                })?
+            }
+        };
+        let Some(intent) = intent else {
             self.ask("Kya bolna hai?", None);
             return Ok(());
         };
-        let language = s.language.clone().unwrap_or_else(|| self.settings().default_lang);
-        let message = translate(llm, &intent, &language).await?;
+        // Selected text goes in its own language unless one was asked for; "" marks it as-is.
+        let language = match (&s.screen, s.language.clone()) {
+            (Some(_), None) => String::new(),
+            (_, l) => l.unwrap_or_else(|| self.settings().default_lang),
+        };
+        let message = if language.is_empty() { intent.clone() } else { translate(llm, &intent, &language).await? };
         // A follow-up needs an owner; an escalation contact implies hourly checks if no time was said.
         let follow_up = s.recipient.as_ref().and(route::follow_up(&said).or(s.escalate.as_ref().map(|_| Duration::from_secs(3600))));
         let d = Draft {
@@ -860,6 +909,22 @@ impl Engine {
         Ok(())
     }
 
+    /// The text for "ye message …": the clipboard if the speaker said "copy kiya", else the
+    /// selection read at the hotkey, else ⌘C into the focused app.
+    async fn grab(&self, said: &str) -> Result<String> {
+        if route::copied(said) {
+            return screen::clipboard().ok_or_else(|| anyhow!("Clipboard khaali hai"));
+        }
+        if let Some(t) = self.selection.lock().unwrap().clone() {
+            return Ok(t);
+        }
+        if !screen::trusted() {
+            screen::open_settings();
+            return Err(anyhow!("Screen ka text padhne ke liye Nemo ko Accessibility permission do"));
+        }
+        tokio::task::spawn_blocking(screen::copy_selection).await?.ok_or_else(|| anyhow!("Pehle text select karo, phir bolo"))
+    }
+
     async fn send(self: &Arc<Self>) -> Result<()> {
         let mut s = self.session.lock().await;
         let d = s.draft.take().ok_or_else(|| anyhow!("nothing to send"))?;
@@ -880,7 +945,12 @@ impl Engine {
                             Some(email) => t.user_by_email(email).await?,
                             None => None,
                         };
-                        t.create(project, &route::title(&d.intent), &body, assignee.as_deref(), d.urgent).await?
+                        let brain = self.brain.read().await;
+                        let title = match brain.as_ref() {
+                            Some(b) => b.llm.chat(TITLE_PROMPT, &[], &d.intent).await.unwrap_or_else(|_| route::title(&d.intent)),
+                            None => route::title(&d.intent),
+                        };
+                        t.create(project, title.trim().trim_matches('"'), &body, assignee.as_deref(), d.urgent).await?
                     }
                 })
             }
@@ -1159,6 +1229,42 @@ fn say(text: &str) {
 }
 
 const NO_CHAT: &str = "Pehle Slack, Teams, Google Chat ya Discord connect karo";
+
+const TITLE_PROMPT: &str = "Write a short ticket title in English (at most 8 words) for this request. No quotes, no trailing period. Output only the title.";
+
+const EXTRACT_PROMPT: &str = "Extract the message content from a spoken instruction. Remove routing words (tag karke, bolo, \
+bhejo, group me, which language, ticket bana do, follow-up times, who to escalate to). Fix obvious speech-recognition typos. Keep the speaker's language. Rewrite reported speech \
+(\"bolo ki tumne...\") as the direct message. If there is no message content, output NONE. Output only the message.";
+const EXTRACT_SHOTS: &[(&str, &str)] = &[
+    ("Priya ko bolo ki kal ki meeting cancel hai, general group me", "Kal ki meeting cancel hai."),
+    ("devops group me jaao", "NONE"),
+    ("tell Rahul in the backend channel to review my PR, in English", "Please review my PR."),
+    ("Aman ko bolo staging deploy kar de, 2 ghante me check karna, nahi kare to Rahul ko batana, devops me ticket bana do", "Staging deploy kar do."),
+];
+
+/// The message in the speaker's own language, routing words removed. None if nothing was said yet.
+async fn extract(llm: &llm::Llm, said: &str) -> Result<Option<String>> {
+    let out = llm.chat(EXTRACT_PROMPT, EXTRACT_SHOTS, said).await?;
+    Ok(Some(out).filter(|o| !o.is_empty() && !o.eq_ignore_ascii_case("none")))
+}
+
+const REFINE_PROMPT: &str = "This text was selected on screen to send as a workplace chat message. Keep every point, \
+name, number, link and its meaning, in its own language. Remove screen leftovers (timestamps, sender names, \"Copy\", \"Reply\", \
+\"Edited\", button labels), join lines broken mid-sentence, keep real paragraphs and lists. Do not summarise, shorten, answer or add \
+anything. Output only the message.";
+
+/// Above this the model would take too long to rewrite it; it goes as selected.
+const REFINE_MAX: usize = 4000;
+
+/// Selected text tidied into a message by the model. A rewrite that loses most of the text is
+/// thrown away, since the selection is what the speaker pointed at.
+async fn refine(llm: &llm::Llm, text: &str) -> Result<String> {
+    if text.chars().count() > REFINE_MAX {
+        return Ok(text.to_string());
+    }
+    let out = llm.chat(REFINE_PROMPT, &[], text).await?;
+    Ok(if out.trim().chars().count() * 2 < text.chars().count() { text.to_string() } else { out.trim().to_string() })
+}
 
 async fn translate(llm: &llm::Llm, intent: &str, language: &str) -> Result<String> {
     // Speakers mostly talk Hinglish; skip a model round-trip when it is already Roman-script.
