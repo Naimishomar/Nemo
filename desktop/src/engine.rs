@@ -176,7 +176,12 @@ pub struct Engine {
     dictating: AtomicBool,
     /// the two registered hotkeys, so a change can replace them
     shortcuts: Mutex<Vec<rune::ShortcutId>>,
+    /// bumped by every `show`, so an error's timer only hides that same error
+    shown: Arc<std::sync::atomic::AtomicU64>,
 }
+
+/// How long an error stays on the pill before it hides itself.
+const ERROR_SHOWN: Duration = Duration::from_secs(5);
 
 /// Which hotkey a setting is about.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -214,6 +219,7 @@ impl Engine {
             selection: Default::default(),
             dictating: AtomicBool::new(false),
             shortcuts: Mutex::new(vec![]),
+            shown: Default::default(),
         });
         let me = e.clone();
         std::thread::Builder::new().name("nemo-mic".into()).spawn(move || me.mic_worker(mic_rx))?;
@@ -474,6 +480,22 @@ impl Engine {
     }
 
     fn show(&self, phase: Phase, text: impl Into<String>, preview: Option<Preview>) {
+        let n = self.shown.fetch_add(1, Ordering::SeqCst) + 1;
+        if phase == Phase::Error {
+            // an error hides itself unless something else was shown since
+            let (shown, ui) = (self.shown.clone(), self.ui.clone());
+            self.rt.spawn(async move {
+                tokio::time::sleep(ERROR_SHOWN).await;
+                if shown.load(Ordering::SeqCst) == n {
+                    ui.update(|u, tx| {
+                        tx.animated();
+                        u.phase = Phase::Idle;
+                        u.text.clear();
+                        u.preview = None;
+                    });
+                }
+            });
+        }
         let text = text.into();
         self.ui.update(move |u, tx| {
             tx.animated(); // engine updates aren't input, so ask for the card and pill motion explicitly
@@ -735,10 +757,8 @@ impl Engine {
                     self.rt.spawn(async move {
                         if let Err(e) = me.handle_audio(audio).await {
                             eprintln!("[nemo] error: {e:#}");
-                            me.show(Phase::Error, e.to_string(), None);
+                            me.show(Phase::Error, e.to_string(), None); // hides itself after ERROR_SHOWN
                             *me.session.lock().await = Session::default();
-                            tokio::time::sleep(Duration::from_millis(2500)).await;
-                            me.show(Phase::Idle, "", None);
                         }
                     });
                 }
