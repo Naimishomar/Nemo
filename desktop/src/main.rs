@@ -43,6 +43,10 @@ fn init() -> AppState {
         chats: Default::default(),
         connecting: None,
         connect_error: None,
+        page: Default::default(),
+        word_edit: Default::default(),
+        dictations: vec![],
+        words_typed: 0,
         trackers: Default::default(),
         form: None,
         form_edits: vec![Default::default(), Default::default(), Default::default()],
@@ -71,7 +75,7 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let mut app = App::new(AppSpec { scenes: ui::SCENES, ..AppSpec::new("Nemo", (560.0, 700.0), init, ui::app_view) })
+    let mut app = App::new(AppSpec { scenes: ui::SCENES, ..AppSpec::new("Nemo", (900.0, 660.0), init, ui::app_view) })
         .accessory()
         .keep_running()
         .on_quit(on_quit); // hotkeys are registered by the engine, so they can change while running

@@ -81,8 +81,37 @@ pub struct Ui {
     pub options: Vec<String>,
 }
 
+/// The window's pages, in sidebar order.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Page {
+    #[default]
+    Home,
+    Handoffs,
+    Dictionary,
+    Style,
+    Shortcuts,
+    Models,
+    Accounts,
+}
+
+const PAGES: [(Page, &str, &str); 7] = [
+    (Page::Home, "Home", "Set up, and what Nemo did for you lately."),
+    (Page::Handoffs, "Handoffs", "Who was asked what, and what happened. Kept 30 days."),
+    (Page::Dictionary, "Dictionary", "Names and words Nemo should always hear and spell right."),
+    (Page::Style, "Style", "How typed text reads, and which language handoffs go in."),
+    (Page::Shortcuts, "Shortcuts", "Hold one and speak. Two keys, so Nemo always knows which you meant."),
+    (Page::Models, "Models", "Speech-to-text and the AI model. Both run on this laptop."),
+    (Page::Accounts, "Accounts", "Chat apps for messages, trackers for tickets. Sign-in stays in this laptop's keychain."),
+];
+
 /// Settings window state.
 pub struct AppState {
+    pub page: Page,
+    /// the Dictionary page's input
+    pub word_edit: TextEdit,
+    /// text typed by voice this run, newest first; memory only
+    pub dictations: Vec<String>,
+    pub words_typed: usize,
     pub ram_gb: u32,
     /// provider -> "riya · Acme" for each connected chat platform
     pub chats: HashMap<&'static str, String>,
@@ -360,12 +389,9 @@ fn accounts(s: &AppState) -> El {
         let form = (s.form == Some(kind) && !s.trackers.contains_key(kind)).then(|| tracker_form(s, kind));
         col().w_full().gap(8.0).child(r).children(form)
     });
-    col().w_full().gap(10.0)
-        .child(col().gap(3.0).pb(6.0)
-            .child(text("Accounts").font(t(13.0, 650.0)).color(ink()))
-            .child(text("Sign-in stays on this laptop's keychain. We never store it.").font(t(12.0, 400.0)).color(ink2())))
-        .children(chat_rows)
-        .children(tracker_rows)
+    col().w_full().gap(28.0)
+        .child(col().w_full().gap(10.0).child(subhead("Chat apps", "Where handoffs are posted and people are tagged.")).children(chat_rows))
+        .child(col().w_full().gap(10.0).child(subhead("Trackers", "Where tickets are opened, assigned and commented on.")).children(tracker_rows))
 }
 
 /// One hotkey: the chords to choose from. The one the other hotkey uses is greyed out.
@@ -391,9 +417,6 @@ fn hotkeys(s: &AppState) -> El {
     use crate::engine::Hotkey;
     let (h, d) = (s.settings.hotkey.as_str(), s.settings.dictate_hotkey.as_str());
     col().w_full().gap(10.0)
-        .child(col().gap(3.0).pb(6.0)
-            .child(text("Hotkeys").font(t(13.0, 650.0)).color(ink()))
-            .child(text("Hold one and speak. Two keys, so Nemo always knows which you meant.").font(t(12.0, 400.0)).color(ink2())))
         .child(hotkey_row("Hand off", "Say who should do what; Nemo posts it, tags them and follows up.", Hotkey::Handoff, h, d))
         .child(hotkey_row("Type by voice", "What you say is cleaned up and typed where your cursor is.", Hotkey::Dictate, d, h))
 }
@@ -465,10 +488,8 @@ fn handoffs(s: &AppState) -> El {
     });
     let empty = s.handoffs.is_empty().then(|| text("Nothing yet. Hold the hotkey and give someone a task.").font(t(12.0, 400.0)).color(ink3()));
     col().w_full().gap(10.0)
-        .child(row().w_full().justify_between().items_end().pb(6.0)
-            .child(col().gap(3.0)
-                .child(text("Handoffs").font(t(13.0, 650.0)).color(ink()))
-                .child(text("Who was asked what, and what happened. Kept 30 days.").font(t(12.0, 400.0)).color(ink2())))
+        .child(row().w_full().justify_between().items_center().pb(4.0)
+            .child(text(format!("{} in the last 30 days", s.handoffs.len())).font(t(12.5, 500.0)).color(ink2()))
             .child(row().key("refresh").role("button").label("Refresh").focusable(true).h(28.0).px(12.0).radius(8.0).items_center().fill(soft()).hover_fill(line())
                 .on_press(|_: &mut AppState| crate::with_engine(|e| e.refresh_handoffs()))
                 .child(text("Refresh").font(t(12.0, 500.0)).color(ink()))))
@@ -476,32 +497,210 @@ fn handoffs(s: &AppState) -> El {
         .children(rows)
 }
 
+fn subhead(title: &str, sub: &str) -> El {
+    col().w_full().gap(3.0).pb(4.0)
+        .child(text(title.to_string()).font(t(13.5, 650.0)).color(ink()))
+        .child(text(sub.to_string()).w_full().wrap().font(t(12.0, 400.0)).color(ink2()))
+}
+
+fn logo(size: f32) -> El {
+    let k = size / 36.0;
+    el().size(size, size).radius(9.0 * k).fill(pill_bg()).center()
+        .child(row().gap(3.0 * k).items_center().children([8.0, 16.0, 12.0, 6.0].map(|h| el().w(3.0 * k).h(h * k).radius(1.5 * k).fill(accent()))))
+}
+
+/// A choice among a few, as a card with a radio dot.
+fn choice(key: String, title: &str, sub: &str, on: bool, pick: impl Fn(&mut AppState) + 'static) -> El {
+    let dot = el().size(16.0, 16.0).radius(8.0).border(if on { 5.0 } else { 1.5 }, if on { accent() } else { c("#c9ccd3") }).motion(rune::tok::motion::SNAPPY);
+    let card = row().key(key).w_full().px(16.0).py(13.0).gap(12.0).radius(12.0).items_center().role("radio").label(title).focusable(true)
+        .fill(if on { c("#fffaf7") } else { Color::WHITE }).border(1.0, if on { c("#ffd9c9") } else { line() })
+        .motion(rune::tok::motion::SNAPPY)
+        .child(dot)
+        .child(col().grow(1.0).shrink().gap(2.0)
+            .child(text(title.to_string()).font(t(13.5, 600.0)).color(ink()))
+            .child(text(sub.to_string()).w_full().wrap().font(t(12.0, 400.0)).color(ink2())));
+    if on { card } else { card.hover_border(c("#d4d6dc")).on_press(pick) }
+}
+
+fn sidebar(s: &AppState) -> El {
+    let items = PAGES.map(|(p, label, _)| {
+        let on = s.page == p;
+        let item = row().key(format!("nav-{p:?}")).role("button").label(label).focusable(true).w_full().h(32.0).px(10.0).radius(8.0).items_center()
+            .fill(if on { Color::WHITE } else { Color::TRANSPARENT }).motion(rune::tok::motion::SNAPPY)
+            .on_press(move |s: &mut AppState| s.page = p)
+            .child(text(label).font(t(13.0, if on { 600.0 } else { 500.0 })).color(if on { ink() } else { ink2() }));
+        if on { item.shadow(1.0, 3.0, c("#14161c14")) } else { item.hover_fill(c("#e6e8ec")) }
+    });
+    let state = row().gap(7.0).items_center()
+        .child(el().size(7.0, 7.0).radius(3.5).fill(if s.ready { ok() } else { c("#d99a00") }))
+        .child(text(if s.ready { "Ready" } else { "Not ready" }).font(t(12.0, 600.0)).color(ink()));
+    col().w(210.0).h_full().pt(48.0).pb(18.0).px(12.0).gap(2.0).fill(c("#f1f2f4"))
+        .child(row().px(8.0).pb(20.0).gap(10.0).items_center().child(logo(28.0)).child(text("Nemo").font(t(16.0, 700.0)).color(ink())))
+        .children(items)
+        .child(el().grow(1.0))
+        .child(col().w_full().px(8.0).gap(4.0)
+            .child(state)
+            .child(text(s.status.clone()).key("status").w_full().wrap().font(t(11.5, 400.0)).color(ink2()))
+            .child(text(format!("This laptop: {} GB RAM", s.ram_gb)).font(t(11.5, 400.0)).color(ink3())))
+}
+
+fn home(s: &AppState) -> El {
+    let trusted = crate::screen::trusted();
+    let steps: [(&str, &str, bool, El); 3] = [
+        ("Download the models", "A voice model and an AI model, once. They run on this laptop.", s.ready,
+            button("Open Models", true).key("go-models").on_press(|s: &mut AppState| s.page = Page::Models)),
+        ("Allow Accessibility", "Lets Nemo type for you and read the text you select.", trusted,
+            button("Open Settings", true).key("go-ax").on_press(|_: &mut AppState| crate::screen::open_settings())),
+        ("Connect a chat app", "Slack, Teams, Google Chat or Discord, for handoffs.", !s.chats.is_empty(),
+            button("Open Accounts", true).key("go-accounts").on_press(|s: &mut AppState| s.page = Page::Accounts)),
+    ];
+    let left = steps.iter().filter(|(.., done, _)| !done).count();
+    let setup = (left > 0).then(|| {
+        let rows = steps.into_iter().enumerate().map(|(i, (title, sub, done, action))| {
+            let mark = if done {
+                el().size(22.0, 22.0).radius(11.0).fill(ok()).center().child(text("✓").font(t(11.0, 700.0)).color(Color::WHITE))
+            } else {
+                el().size(22.0, 22.0).radius(11.0).border(1.5, c("#c9ccd3")).center().child(text(format!("{}", i + 1)).font(t(11.0, 600.0)).color(ink2()))
+            };
+            row().key(format!("step-{i}")).w_full().py(12.0).gap(12.0).items_center()
+                .child(mark)
+                .child(col().grow(1.0).shrink().gap(2.0)
+                    .child(text(title).font(t(13.5, 600.0)).color(if done { ink3() } else { ink() }))
+                    .child(text(sub).w_full().wrap().font(t(12.0, 400.0)).color(ink2())))
+                .children((!done).then_some(action))
+        });
+        col().key("setup").w_full().px(18.0).py(8.0).radius(14.0).fill(Color::WHITE).border(1.0, line())
+            .child(row().pt(10.0).pb(2.0).justify_between().items_center()
+                .child(text("Get set up").font(t(14.0, 650.0)).color(ink()))
+                .child(text(format!("{} of 3 left", left)).font(t(12.0, 500.0)).color(ink2())))
+            .children(rows)
+    });
+
+    let key_card = |key: &str, title: &str, accel: &str, sub: &str| {
+        col().key(key.to_string()).grow(1.0).w(0.0).px(18.0).py(16.0).gap(8.0).radius(14.0).fill(Color::WHITE).border(1.0, line())
+            .role("button").label(title).focusable(true).hover_border(c("#d4d6dc")).motion(rune::tok::motion::SNAPPY)
+            .on_press(|s: &mut AppState| s.page = Page::Shortcuts)
+            .child(text(title.to_string()).font(t(12.0, 600.0)).color(ink2()))
+            .child(row().gap(6.0).items_center()
+                .child(text("Hold").font(t(15.0, 500.0)).color(ink()))
+                .child(el().px(8.0).py(3.0).radius(6.0).fill(soft()).border(1.0, line()).child(text(models::hotkey_label(accel)).font(t(14.0, 600.0)).color(ink()))))
+            .child(text(sub.to_string()).w_full().wrap().font(t(12.0, 400.0)).color(ink2()))
+    };
+    let keys = row().w_full().gap(12.0)
+        .child(key_card("key-handoff", "Hand off", &s.settings.hotkey, "Say who should do what. Nemo posts, tags and follows up."))
+        .child(key_card("key-dictate", "Type by voice", &s.settings.dictate_hotkey, "Speak anywhere; clean text appears at your cursor."));
+
+    let done = s.handoffs.iter().filter(|h| h.state == "Done").count();
+    let stat = |n: String, label: &str| {
+        col().grow(1.0).w(0.0).px(18.0).py(14.0).gap(2.0).radius(14.0).fill(Color::WHITE).border(1.0, line())
+            .child(text(n).font(t(26.0, 700.0).features("'tnum' 1")).color(ink()))
+            .child(text(label.to_string()).font(t(12.0, 400.0)).color(ink2()))
+    };
+    let stats = row().w_full().gap(12.0)
+        .child(stat(s.handoffs.len().to_string(), "Handoffs, last 30 days"))
+        .child(stat(done.to_string(), "Marked done"))
+        .child(stat(s.words_typed.to_string(), "Words typed by voice"));
+
+    let recent = col().w_full().gap(10.0)
+        .child(subhead("Typed by voice", "This run only. Nothing typed is saved to disk."))
+        .children(s.dictations.is_empty().then(|| text(format!("Nothing yet. Put your cursor in any app, hold {} and speak.", models::hotkey_label(&s.settings.dictate_hotkey))).font(t(12.0, 400.0)).color(ink3())))
+        .children(s.dictations.iter().enumerate().map(|(i, d)| {
+            let copy = d.clone();
+            row().key(format!("typed-{i}")).w_full().px(16.0).py(11.0).gap(12.0).radius(12.0).items_center().fill(Color::WHITE).border(1.0, line())
+                .child(text(d.clone()).grow(1.0).shrink().font(t(13.0, 400.0)).color(ink()).truncate())
+                .child(button("Copy", false).key(format!("copy-{i}")).on_press(move |_: &mut AppState| crate::screen::set_clipboard(&copy)))
+        }));
+
+    col().w_full().gap(28.0).children(setup).child(keys).child(stats).child(recent)
+}
+
+fn dictionary(s: &AppState) -> El {
+    let add = |s: &mut AppState| {
+        let w = s.word_edit.text.trim().to_string();
+        if !w.is_empty() {
+            crate::with_engine(move |e| e.add_word(w));
+            s.word_edit = TextEdit::default();
+        }
+    };
+    let input = text_input(&s.word_edit, t(13.5, 400.0)).key("word-input").label("New word").single_line().w_full()
+        .color(ink()).placeholder("A name, product or term, e.g. Kambala", ink3()).caret(ink(), c("#ff6a3d40"))
+        .on_edit(|s: &mut AppState| &mut s.word_edit)
+        .on_submit(move |s: &mut AppState, _| add(s));
+    let entry = row().w_full().gap(10.0).items_center()
+        .child(el().grow(1.0).px(12.0).py(9.0).radius(9.0).fill(Color::WHITE).border(1.0, line()).child(input))
+        .child(button("Add", true).key("word-add").on_press(move |s: &mut AppState| add(s)));
+    let words = s.settings.words.iter().map(|w| {
+        let gone = w.clone();
+        row().key(format!("word-{w}")).h(30.0).pl(12.0).pr(4.0).gap(6.0).radius(15.0).items_center().fill(Color::WHITE).border(1.0, line())
+            .transition(Transition::scale(0.9))
+            .child(text(w.clone()).font(t(13.0, 500.0)).color(ink()))
+            .child(el().key(format!("word-x-{w}")).size(22.0, 22.0).radius(11.0).center().role("button").label("Remove").hover_fill(soft())
+                .on_press(move |_: &mut AppState| { let g = gone.clone(); crate::with_engine(move |e| e.remove_word(g)) })
+                .child(text("×").font(t(14.0, 500.0)).color(ink2())))
+    });
+    col().w_full().gap(18.0)
+        .child(entry)
+        .child(text("Speech-to-text expects these, and typed text spells them exactly as written. Saved on this laptop.").w_full().wrap().font(t(12.0, 400.0)).color(ink2()))
+        .children(s.settings.words.is_empty().then(|| text("No words yet. Add your team's names and the products you talk about.").font(t(12.0, 400.0)).color(ink3())))
+        .child(row().w_full().gap(8.0).flex_wrap().children(words))
+}
+
+fn style(s: &AppState) -> El {
+    const STYLES: [(&str, &str, &str); 3] = [
+        ("raw", "As spoken", "Exactly the words heard. Fastest; the AI model isn't used."),
+        ("clean", "Clean", "Punctuation added; ums, repeats and false starts removed. Recommended."),
+        ("polished", "Polished", "Clean, plus full sentences and a polite, professional tone."),
+    ];
+    const HEARD: [(&str, &str, &str); 4] = [
+        ("en", "English or Hinglish", "Hindi words come out in Roman letters. Best for mixed speech."),
+        ("hi", "Hindi", "Written in Devanagari."),
+        ("ur", "Urdu", "Written in Urdu script."),
+        ("auto", "Detect each time", "Works for any language; can guess wrong on short clips."),
+    ];
+    let styles = STYLES.map(|(id, title, sub)| choice(format!("style-{id}"), title, sub, s.settings.style == id, move |_| crate::with_engine(|e| e.set_style(id))));
+    let langs = row().padding(3.0).gap(2.0).radius(10.0).fill(soft()).children(LANGS.map(|(code, label)| {
+        let on = s.settings.default_lang == code;
+        let b = el().key(format!("send-lang-{code}")).role("radio").label(label).focusable(true).px(14.0).py(7.0).radius(8.0).motion(rune::tok::motion::SNAPPY)
+            .child(text(label).font(t(13.0, if on { 600.0 } else { 500.0 })).color(if on { ink() } else { ink2() }));
+        if on { b.fill(Color::WHITE).shadow(1.0, 2.0, c("#00000014")) } else { b.hover_fill(c("#ffffffaa")).on_press(move |_: &mut AppState| crate::with_engine(|e| e.set_default_lang(code))) }
+    }));
+    let heard = HEARD.map(|(id, title, sub)| choice(format!("heard-{id}"), title, sub, s.settings.stt_lang == id, move |_| crate::with_engine(|e| e.set_stt_lang(id))));
+    col().w_full().gap(30.0)
+        .child(col().w_full().gap(10.0).child(subhead("Typed text", "For type by voice. Handoff messages are always written for the person receiving them.")).children(styles))
+        .child(col().w_full().gap(10.0).child(subhead("Handoffs go in", "The language a handoff is sent in unless you say another (\"English me bhejna\").")).child(langs))
+        .child(col().w_full().gap(10.0).child(subhead("You speak", "Tells speech-to-text what to expect. Changing it reloads the voice model.")).children(heard))
+}
+
+fn models_page(s: &AppState) -> El {
+    col().w_full().gap(30.0)
+        .child(section(s, "Voice to text", "Turns your voice into text on this laptop. Your voice never leaves it.", Kind::Stt))
+        .child(section(s, "AI model", "Pulls the message out, writes ticket titles, tidies and translates.", Kind::Llm))
+}
+
 pub fn app_view(s: &AppState, _: &mut Cx<AppState>) -> El {
     if let Some(u) = &s.demo {
         return el().w_full().h_full().fill(c("#eef1f5")).child(overlay_el::<AppState>(u));
     }
-    let logo = el().size(36.0, 36.0).radius(9.0).fill(pill_bg()).center()
-        .child(row().gap(3.0).items_center().children([8.0, 16.0, 12.0, 6.0].map(|h| el().w(3.0).h(h).radius(1.5).fill(accent()))));
-    let header = row().gap(12.0).items_center().child(logo)
-        .child(col().gap(2.0).shrink()
-            .child(text("Nemo").font(t(18.0, 700.0)).color(ink()))
-            .child(text(s.status.clone()).key("status").font(t(12.0, 400.0)).color(if s.ready { ok() } else { ink2() }).truncate()));
-    let body = col().w_full().gap(34.0)
-        .child(handoffs(s))
-        .child(hotkeys(s))
-        .child(accounts(s))
-        .child(section(s, "Voice to text", "Runs on this laptop. Your voice never leaves it.", Kind::Stt))
-        .child(section(s, "AI model", "Writes and translates your message, locally.", Kind::Llm));
-    col().w_full().h_full().fill(c("#fafafb"))
-        // the native traffic lights sit in the top 28pt of this full-size-content window
-        .child(col().w_full().px(28.0).pt(46.0).pb(18.0).child(header))
-        .child(el().w_full().h(1.0).fill(line()))
-        .child(col().key("models").w_full().grow(1.0).min_h(0.0).scroll(rune::ScrollSpec { stick_bottom: false })
-            .child(col().w_full().px(28.0).pt(24.0).pb(32.0).child(body)))
-        .child(el().w_full().h(1.0).fill(line()))
-        .child(row().w_full().px(28.0).py(14.0).gap(16.0).justify_between().items_center()
-            .child(text(format!("This laptop: {} GB RAM", s.ram_gb)).font(t(12.0, 400.0)).color(ink3()))
-            .child(text("Close this window; Nemo keeps running").font(t(12.0, 400.0)).color(ink3())))
+    let (_, title, sub) = PAGES.iter().find(|(p, ..)| *p == s.page).copied().unwrap_or(PAGES[0]);
+    let body = match s.page {
+        Page::Home => home(s),
+        Page::Handoffs => handoffs(s),
+        Page::Dictionary => dictionary(s),
+        Page::Style => style(s),
+        Page::Shortcuts => hotkeys(s),
+        Page::Models => models_page(s),
+        Page::Accounts => accounts(s),
+    };
+    let page = col().key(format!("page-{:?}", s.page)).w_full().px(36.0).pt(48.0).pb(40.0).gap(26.0)
+        .transition(Transition::offset(0.0, 8.0).combined(Transition::opacity()))
+        .child(col().gap(5.0)
+            .child(text(title).font(t(24.0, 700.0)).color(ink()))
+            .child(text(sub).w_full().wrap().font(t(13.0, 400.0)).color(ink2())))
+        .child(body);
+    row().w_full().h_full().fill(c("#fafafb"))
+        .child(sidebar(s))
+        .child(el().w(1.0).h_full().fill(line()))
+        .child(col().key("content").grow(1.0).h_full().min_h(0.0).scroll(rune::ScrollSpec { stick_bottom: false }).child(page))
 }
 
 // ---- headless scenes ----------------------------------------------------------------------
@@ -512,12 +711,14 @@ fn sample_preview(lang: &str, msg: &str) -> Preview {
 
 pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("connected", |s| {
+        s.page = Page::Accounts;
         s.chats.insert("slack", "riya · Acme".into());
         s.chats.insert("teams", "Riya Sen · Acme Corp".into());
         s.status = "Ready in 3.2s · hold alt+space and speak".into();
         s.ready = true;
     }),
     ("downloading", |s| {
+        s.page = Page::Models;
         s.progress.insert("qwen3-4b", 0.42);
         s.status = "Pick a voice model and an AI model to start".into();
     }),
@@ -551,8 +752,22 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
             row(1, "Kal ki meeting 11 baje hai.", "riya → channel · #general · 1d ago", "Sent", None),
         ];
         s.expanded = Some(3);
+        s.page = Page::Handoffs;
     }),
+    ("home", |s| {
+        s.status = "Pick a voice model and an AI model to start".into();
+        s.chats.insert("slack", "riya · Acme".into());
+        s.dictations = vec!["Kal ki meeting teen baje hai, sab log time pe aana.".into(), "Can you share the deck before the review?".into()];
+        s.words_typed = 21;
+    }),
+    ("dictionary", |s| {
+        s.page = Page::Dictionary;
+        s.settings.words = ["Kambala", "TechExcel", "Thinq", "Abhinav", "DEVOPS"].map(String::from).to_vec();
+    }),
+    ("style", |s| s.page = Page::Style),
+    ("shortcuts", |s| s.page = Page::Shortcuts),
     ("connect-jira", |s| {
+        s.page = Page::Accounts;
         s.chats.insert("slack", "riya · Acme".into());
         s.chats.insert("teams", "Riya Sen · Acme Corp".into());
         s.form = Some("jira");

@@ -572,6 +572,43 @@ impl Engine {
         }
     }
 
+    /// Changes a setting, saves it and shows it in the window.
+    fn change_settings(&self, f: impl FnOnce(&mut Settings)) {
+        let mut s = self.settings.lock().unwrap();
+        f(&mut s);
+        if let Err(e) = s.save() {
+            eprintln!("[nemo] settings not saved: {e}");
+        }
+        let snapshot = s.clone();
+        self.app_update(move |a| a.settings = snapshot);
+    }
+
+    pub fn set_style(&self, style: &'static str) {
+        self.change_settings(|s| s.style = style.into());
+    }
+
+    pub fn set_default_lang(&self, lang: &'static str) {
+        self.change_settings(|s| s.default_lang = lang.into());
+    }
+
+    /// The speech-to-text language is fixed when the model loads, so this reloads it.
+    pub fn set_stt_lang(self: &Arc<Self>, lang: &'static str) {
+        self.change_settings(|s| s.stt_lang = lang.into());
+        self.reload();
+    }
+
+    pub fn add_word(&self, word: String) {
+        self.change_settings(|s| {
+            if !s.words.iter().any(|w| w.eq_ignore_ascii_case(&word)) {
+                s.words.push(word);
+            }
+        });
+    }
+
+    pub fn remove_word(&self, word: String) {
+        self.change_settings(|s| s.words.retain(|w| *w != word));
+    }
+
     pub fn set_hotkey(self: &Arc<Self>, which: Hotkey, accel: &'static str) {
         {
             let mut s = self.settings.lock().unwrap();
@@ -739,8 +776,8 @@ impl Engine {
         self.show(Phase::Thinking, "", preview.clone());
 
         let t = Instant::now();
-        let stt = brain.stt.clone();
-        let text = tokio::task::spawn_blocking(move || stt.transcribe(&audio)).await??;
+        let (stt, words) = (brain.stt.clone(), self.settings().words);
+        let text = tokio::task::spawn_blocking(move || stt.transcribe(&audio, &words)).await??;
         eprintln!("[nemo] stt {:?}: {text:?}", t.elapsed());
         if text.is_empty() {
             self.ask("Sunai nahi diya, dobara bolo", preview);
@@ -761,15 +798,26 @@ impl Engine {
             return Err(anyhow!("Type karne ke liye Nemo ko Accessibility permission do"));
         }
         self.show(Phase::Thinking, "", None);
-        let stt = brain.stt.clone();
-        let said = tokio::task::spawn_blocking(move || stt.transcribe(&audio)).await??;
+        let settings = self.settings();
+        let (stt, words) = (brain.stt.clone(), settings.words.clone());
+        let said = tokio::task::spawn_blocking(move || stt.transcribe(&audio, &words)).await??;
         if said.is_empty() {
             self.show(Phase::Idle, "", None);
             return Ok(());
         }
         self.show(Phase::Thinking, said.clone(), None);
-        let text = tidy(&brain.llm, &said).await;
-        tokio::task::spawn_blocking(move || screen::paste(&text)).await?;
+        let text = match settings.style.as_str() {
+            "raw" => said.clone(),
+            style => tidy(&brain.llm, &said, style == "polished", &settings.words).await,
+        };
+        let typed = text.clone();
+        tokio::task::spawn_blocking(move || screen::paste(&typed)).await?;
+        // kept in memory only, for the Home page; gone when Nemo quits
+        self.app_update(move |a| {
+            a.words_typed += text.split_whitespace().count();
+            a.dictations.insert(0, text);
+            a.dictations.truncate(20);
+        });
         self.show(Phase::Sent, "Likh diya", None);
         tokio::time::sleep(Duration::from_millis(1200)).await;
         self.show(Phase::Idle, "", None);
@@ -1368,8 +1416,15 @@ Output only the text.";
 
 /// Dictated speech tidied by the model. Falls back to the raw words if the model fails or
 /// returns something much shorter, which means it answered instead of cleaning.
-async fn tidy(llm: &llm::Llm, said: &str) -> String {
-    match llm.chat(TIDY_PROMPT, &[], said).await {
+async fn tidy(llm: &llm::Llm, said: &str, polished: bool, words: &[String]) -> String {
+    let mut prompt = TIDY_PROMPT.to_string();
+    if polished {
+        prompt.push_str(" Also make it read well: full sentences and a polite, professional tone, same meaning.");
+    }
+    if !words.is_empty() {
+        prompt.push_str(&format!(" Spell these names and terms exactly as written: {}.", words.join(", ")));
+    }
+    match llm.chat(&prompt, &[], said).await {
         Ok(out) if out.trim().chars().count() * 2 >= said.chars().count() => out.trim().to_string(),
         Ok(_) => said.to_string(),
         Err(e) => {

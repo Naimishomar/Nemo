@@ -105,7 +105,7 @@ pub fn clipboard() -> Option<String> {
     clean(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn set_clipboard(text: &str) {
+pub fn set_clipboard(text: &str) {
     if let Ok(mut c) = Command::new("pbcopy").stdin(Stdio::piped()).spawn() {
         if let Some(mut stdin) = c.stdin.take() {
             let _ = stdin.write_all(text.as_bytes());

@@ -127,13 +127,17 @@ pub struct Settings {
     pub dictate_hotkey: String,
     /// en | hinglish | hi | ur
     pub default_lang: String,
-    /// whisper hint; "en" keeps Hinglish in Roman script
+    /// whisper hint; "en" keeps Hinglish in Roman script, "auto" detects
     pub stt_lang: String,
+    /// names and terms speech-to-text should expect and the tidy step should spell as written
+    pub words: Vec<String>,
+    /// how dictated text is typed: raw | clean | polished
+    pub style: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { stt: None, llm: None, hotkey: "alt+space".into(), dictate_hotkey: "alt+shift+space".into(), default_lang: "hinglish".into(), stt_lang: "en".into() }
+        Self { stt: None, llm: None, hotkey: "alt+space".into(), dictate_hotkey: "alt+shift+space".into(), default_lang: "hinglish".into(), stt_lang: "en".into(), words: vec![], style: "clean".into() }
     }
 }
 
