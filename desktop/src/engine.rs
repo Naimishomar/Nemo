@@ -236,9 +236,24 @@ impl Engine {
         app.open();
         let _ = self.app.set(app);
         self.register_hotkeys();
+        // Chat accounts load after the Nemo sign-in, since their relay calls carry it.
+        let (login_read, login_ready) = watch::channel(false);
+        let me = self.clone();
+        self.rt.spawn(async move {
+            let saved = tokio::task::spawn_blocking(|| {
+                ["google", "github"].into_iter().find_map(|p| accounts::load_chat(p).ok().flatten())
+            }).await.ok().flatten();
+            match saved {
+                Some(acc) => me.use_login(acc),
+                None => me.app_update(|s| s.login_checked = true),
+            }
+            login_read.send_replace(true);
+        });
         for p in chat::PROVIDERS {
             let me = self.clone();
+            let mut login_ready = login_ready.clone();
             self.rt.spawn(async move {
+                let _ = login_ready.wait_for(|read| *read).await;
                 match tokio::task::spawn_blocking(move || accounts::load_chat(p)).await {
                     Ok(Ok(Some(acc))) => {
                         me.use_chat(p, acc).await;
@@ -414,28 +429,82 @@ impl Engine {
     }
 
     /// The Connect button: browser sign-in through the relay, token into the keychain.
+    /// Browser sign-in through the relay; the account is saved to the keychain.
+    async fn link_account(&self, provider: &'static str, login: Option<pb::Login>) -> Result<accounts::ChatAccount> {
+        let mut raw = [0u8; 24];
+        getrandom::fill(&mut raw).map_err(|e| anyhow!("random: {e}"))?;
+        let state: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+        let app = self.app.get().cloned();
+        let a = relay::link(&self.cfg.relay_url, provider, &state, login, move |url| {
+            if let Some(app) = app {
+                app.update(move |_, tx| {
+                    if let Err(e) = tx.open_url(&url) {
+                        eprintln!("[nemo] open browser: {e:?}");
+                    }
+                });
+            }
+        })
+        .await?;
+        let acc = accounts::ChatAccount::from(a);
+        let saved = acc.clone();
+        tokio::task::spawn_blocking(move || accounts::save_chat(&saved)).await??;
+        Ok(acc)
+    }
+
+    fn link_error(&self, e: &anyhow::Error) -> String {
+        let text = format!("{e:#}");
+        // the usual first-run cause: the relay that brokers sign-in isn't running
+        if text.contains("Connection refused") || text.contains("tcp connect error") {
+            format!("Couldn't reach the Nemo relay at {}. Start it (cargo run -p nemo-relay) and try again.", self.cfg.relay_url)
+        } else {
+            format!("Not signed in: {text}")
+        }
+    }
+
+    /// "Continue with Google / GitHub": the Nemo account every relay call carries.
+    pub fn sign_in(self: &Arc<Self>, provider: &'static str) {
+        let me = self.clone();
+        self.app_update(move |s| { s.signing_in = Some(provider); s.login_error = None; });
+        self.rt.spawn(async move {
+            let r = me.link_account(provider, None).await;
+            let failed = r.as_ref().err().map(|e| { eprintln!("[nemo] sign-in with {provider} failed: {e:#}"); me.link_error(e) });
+            if let Ok(acc) = r {
+                me.use_login(acc);
+                me.refresh_handoffs();
+            }
+            me.app_update(move |s| { s.signing_in = None; s.login_error = failed; });
+        });
+    }
+
+    fn use_login(&self, acc: accounts::ChatAccount) {
+        let label = acc.user_name.split_once(':').map_or(acc.user_name.clone(), |(_, who)| who.to_string());
+        let provider = if acc.provider == "github" { "github" } else { "google" };
+        *chat::LOGIN.write().unwrap() = Some(Arc::new(chat::Auth::new(&self.cfg.relay_url, acc)));
+        // relay links that were refused without a sign-in reconnect with one
+        for link in self.links.values() {
+            link.auth.send_modify(|_| {});
+        }
+        self.app_update(move |s| { s.login = Some(label); s.login_provider = provider; s.login_checked = true; });
+    }
+
+    pub fn sign_out(self: &Arc<Self>) {
+        let me = self.clone();
+        self.rt.spawn(async move {
+            let Some(a) = chat::LOGIN.write().unwrap().take() else { return };
+            let provider = a.account().await.provider;
+            if let Ok(Err(e)) = tokio::task::spawn_blocking(move || accounts::forget_chat(&provider)).await {
+                me.status(format!("Keychain: {e}"));
+            }
+            me.app_update(|s| s.login = None);
+        });
+    }
+
     pub fn connect_chat(self: &Arc<Self>, provider: &'static str) {
         let me = self.clone();
         self.app_update(move |s| s.connecting = Some(provider));
         self.rt.spawn(async move {
             let r: Result<()> = async {
-                let mut raw = [0u8; 24];
-                getrandom::fill(&mut raw).map_err(|e| anyhow!("random: {e}"))?;
-                let state: String = raw.iter().map(|b| format!("{b:02x}")).collect();
-                let app = me.app.get().cloned();
-                let a = relay::link(&me.cfg.relay_url, provider, &state, move |url| {
-                    if let Some(app) = app {
-                        app.update(move |_, tx| {
-                            if let Err(e) = tx.open_url(&url) {
-                                eprintln!("[nemo] open browser: {e:?}");
-                            }
-                        });
-                    }
-                })
-                .await?;
-                let acc = accounts::ChatAccount::from(a);
-                let saved = acc.clone();
-                tokio::task::spawn_blocking(move || accounts::save_chat(&saved)).await??;
+                let acc = me.link_account(provider, Some(chat::login().await?)).await?;
                 me.use_chat(provider, acc).await;
                 me.refresh_handoffs();
                 Ok(())
@@ -443,13 +512,7 @@ impl Engine {
             .await;
             let failed = r.err().map(|e| {
                 eprintln!("[nemo] {} not connected: {e:#}", chat::title(provider));
-                let text = format!("{e:#}");
-                // the usual first-run cause: the relay that brokers sign-in isn't running
-                if text.contains("Connection refused") || text.contains("tcp connect error") {
-                    format!("Couldn't reach the Nemo relay at {}. Start it (cargo run -p nemo-relay) and try again.", me.cfg.relay_url)
-                } else {
-                    format!("Not connected: {text}")
-                }
+                me.link_error(&e).replacen("Not signed in", "Not connected", 1)
             });
             me.app_update(move |s| {
                 s.connecting = None;
@@ -728,12 +791,27 @@ impl Engine {
     /// Hotkey down. Runs on the UI thread: show the pill now, open the mic on the mic thread.
     /// Dictation hotkey down: listen, then type what was said where the cursor is.
     pub fn press_dictate(&self) {
+        if !self.require_login() {
+            return;
+        }
         self.dictating.store(true, Ordering::SeqCst);
         self.show(Phase::Listening, self.l("Speak; I'll type it", "Bolo, main type karta hoon"), None);
         let _ = self.mic.lock().unwrap().send(Mic::Start);
     }
 
+    /// The app works only signed in to Nemo; the hotkeys say so instead of listening.
+    fn require_login(&self) -> bool {
+        let ok = chat::signed_in();
+        if !ok {
+            self.show(Phase::Error, self.l("Sign in to Nemo first: open Nemo from the menu bar", "Pehle Nemo mein sign in karo: menu bar se Nemo kholo"), None);
+        }
+        ok
+    }
+
     pub fn press(&self) {
+        if !self.require_login() {
+            return;
+        }
         self.dictating.store(false, Ordering::SeqCst);
         let t = Instant::now();
         let preview = self.session.try_lock().ok().and_then(|s| s.draft.as_ref().map(|d| d.preview(&self.trackers())));

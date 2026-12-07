@@ -46,6 +46,20 @@ fn html_escape(t: &str) -> String {
     t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
+/// The Nemo account (Google or GitHub). Every relay call carries it; None = signed out.
+pub static LOGIN: std::sync::RwLock<Option<Arc<Auth>>> = std::sync::RwLock::new(None);
+
+pub fn signed_in() -> bool {
+    LOGIN.read().unwrap().is_some()
+}
+
+/// The Nemo sign-in for a relay call, refreshed first if it is about to expire.
+pub async fn login() -> Result<crate::pb::Login> {
+    let a = LOGIN.read().unwrap().clone().ok_or_else(|| anyhow::anyhow!("sign in to Nemo first"))?;
+    let token = a.token().await?;
+    Ok(crate::pb::Login { provider: a.account().await.provider, token })
+}
+
 /// A connected account. Tokens that expire (Teams, Google, Discord) are refreshed through the
 /// relay, which holds the client secret, and the new token goes back into the keychain.
 pub struct Auth {
@@ -80,8 +94,9 @@ impl Auth {
     /// For relay calls: who we are on this platform.
     pub async fn relay_auth(&self) -> Result<crate::pb::Auth> {
         let token = self.token().await?;
+        let login = Some(login().await?);
         let a = self.acc.lock().await;
-        Ok(crate::pb::Auth { provider: a.provider.clone(), token, team: a.team_id.clone() })
+        Ok(crate::pb::Auth { provider: a.provider.clone(), token, team: a.team_id.clone(), login })
     }
 }
 

@@ -4,8 +4,77 @@
 use crate::models::{self, Kind, Model, Settings};
 use crate::route::Answer;
 use crate::{chat, trackers};
-use rune::{Color, Cx, El, LoopSpec, TextEdit, TextStyle, Transition, col, el, row, text, text_input};
+use rune::{Color, Cx, El, Icon, Image, ImageCache, LoopSpec, Stagger, SurfaceFit, TextEdit, TextStyle, Transition, Waker, col, el, icon, row, text, text_input};
 use std::collections::HashMap;
+use std::sync::OnceLock;
+
+// ---- brand logos ------------------------------------------------------------------------
+
+/// Same marks as the website (frontend/src/components/Brands.jsx), keyed like chat::PROVIDERS
+/// and trackers::KINDS.
+const BRANDS: [(&str, &[u8]); 9] = [
+    ("google", include_bytes!("../assets/brands/google.svg")),
+    ("github", include_bytes!("../assets/brands/github.svg")),
+    ("slack", include_bytes!("../assets/brands/slack.svg")),
+    ("teams", include_bytes!("../assets/brands/teams.svg")),
+    ("gchat", include_bytes!("../assets/brands/gchat.svg")),
+    ("discord", include_bytes!("../assets/brands/discord.svg")),
+    ("plane", include_bytes!("../assets/brands/plane.svg")),
+    ("jira", include_bytes!("../assets/brands/jira.svg")),
+    ("linear", include_bytes!("../assets/brands/linear.svg")),
+];
+const LOGO: f32 = 28.0;
+static LOGOS: OnceLock<(ImageCache, Vec<(&'static str, Image)>)> = OnceLock::new();
+
+/// Rasterizes the brand logos off-thread once; `wait` blocks until done (headless scenes).
+pub fn load_logos(waker: Waker, wait: bool) {
+    let (_, logos) = LOGOS.get_or_init(|| {
+        let cache = ImageCache::new(waker);
+        let logos = BRANDS.iter().map(|&(k, svg)| (k, cache.svg(svg, LOGO, 2.0))).collect();
+        (cache, logos)
+    });
+    if wait {
+        for (_, img) in logos { img.wait().ok(); }
+    }
+}
+
+/// The logo for a provider or tracker, or an empty box of the same size while it decodes.
+fn brand(key: &str) -> El {
+    brand_sized(key, LOGO)
+}
+
+fn brand_sized(key: &str, size: f32) -> El {
+    let img = LOGOS.get().and_then(|(_, l)| l.iter().find(|(k, _)| *k == key)).map(|(_, i)| i).filter(|i| i.size().is_some());
+    let b = el().size(size, size);
+    match img { Some(i) => b.pixels_fit(i.pixels(), SurfaceFit::Fit), None => b }
+}
+
+// ---- nav icons (stroke, tinted by .color()) ---------------------------------------------
+
+macro_rules! stroke_icon {
+    ($name:literal, $body:literal) => {
+        Icon::svg($name, concat!(r#"<svg viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">"#, $body, "</svg>"))
+    };
+}
+static I_HOME: Icon = stroke_icon!("home", r#"<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>"#);
+static I_SEND: Icon = stroke_icon!("handoffs", r#"<path d="M22 2 11 13"/><path d="M22 2l-7 20-4-9-9-4z"/>"#);
+static I_BOOK: Icon = stroke_icon!("dictionary", r#"<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V2H6.5A2.5 2.5 0 0 0 4 4.5z"/><path d="M6.5 17A2.5 2.5 0 0 0 4 19.5 2.5 2.5 0 0 0 6.5 22H20v-5"/>"#);
+static I_TYPE: Icon = stroke_icon!("style", r#"<path d="M4 7V4h16v3"/><path d="M9 20h6"/><path d="M12 4v16"/>"#);
+static I_KEY: Icon = stroke_icon!("shortcuts", r#"<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>"#);
+static I_CPU: Icon = stroke_icon!("models", r#"<rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9h6v6H9zM9 1v4M15 1v4M9 19v4M15 19v4M1 9h4M1 15h4M19 9h4M19 15h4"/>"#);
+static I_USERS: Icon = stroke_icon!("accounts", r#"<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>"#);
+
+fn page_icon(p: Page) -> &'static Icon {
+    match p {
+        Page::Home => &I_HOME,
+        Page::Handoffs => &I_SEND,
+        Page::Dictionary => &I_BOOK,
+        Page::Style => &I_TYPE,
+        Page::Shortcuts => &I_KEY,
+        Page::Models => &I_CPU,
+        Page::Accounts => &I_USERS,
+    }
+}
 
 // ---- state ------------------------------------------------------------------------------
 
@@ -117,6 +186,17 @@ pub struct AppState {
     pub chats: HashMap<&'static str, String>,
     /// the platform whose browser sign-in is in progress
     pub connecting: Option<&'static str>,
+    /// the Nemo account ("riya@acme.com" / "riya"); None = signed out, and the app shows sign-in
+    pub login: Option<String>,
+    /// the keychain was read, so a None login really means signed out
+    pub login_checked: bool,
+    /// google | github, for the account row's logo
+    pub login_provider: &'static str,
+    /// google | github while its browser sign-in is open
+    pub signing_in: Option<&'static str>,
+    pub login_error: Option<String>,
+    /// the first-run questions; answers live only here, for the screens, and are never saved or sent
+    pub onboard: Onboard,
     /// why the last Connect failed, shown on that platform's row until the next try
     pub connect_error: Option<(&'static str, String)>,
     /// tracker kind -> "workspace · 4 projects" when connected
@@ -134,6 +214,13 @@ pub struct AppState {
     pub ready: bool,
     /// Headless scenes render an overlay state here, since headless runs don't draw overlays.
     pub demo: Option<Ui>,
+}
+
+/// Where the first-run flow is and what was picked on each question screen.
+#[derive(Default)]
+pub struct Onboard {
+    pub step: usize,
+    pub picks: [Vec<usize>; QUESTIONS.len()],
 }
 
 impl AppState {
@@ -351,10 +438,171 @@ fn section(s: &AppState, title: &str, sub: &str, kind: Kind) -> El {
 fn account_row(name: &str, sub: String, action: El, key: &str) -> El {
     row().key(format!("acct-{key}")).w_full().px(16.0).py(14.0).gap(14.0).radius(12.0).items_center().fill(Color::WHITE).border(1.0, line())
         .hover_border(c("#d4d6dc")).motion(rune::tok::motion::SNAPPY)
+        .child(brand(key))
         .child(col().grow(1.0).shrink().gap(3.0)
             .child(text(name.to_string()).font(t(14.0, 600.0)).color(ink()))
             .child(text(sub).font(t(12.0, 400.0)).color(ink2()).truncate()))
         .child(action)
+}
+
+// ---- first run: a few questions, then sign-in ---------------------------------------------
+
+/// One question screen: title, line under it, options, and whether several may be picked.
+pub struct Question {
+    title: &'static str,
+    sub: &'static str,
+    options: &'static [(&'static str, &'static str)],
+    multi: bool,
+}
+
+/// Asked once before sign-in, to make the start feel like it's yours. Answers are never kept.
+pub const QUESTIONS: [Question; 5] = [
+    Question { title: "What will you use Nemo for?", sub: "Pick all that fit.", multi: true, options: &[
+        ("send", "Handing off work"), ("type", "Typing by voice"), ("follow", "Following up on tasks"), ("ticket", "Opening tickets")] },
+    Question { title: "What do you do?", sub: "So the examples sound like your day.", multi: false, options: &[
+        ("eng", "Engineering"), ("product", "Product"), ("design", "Design"), ("ops", "Operations"), ("sales", "Sales or support"), ("lead", "Founder or team lead")] },
+    Question { title: "How big is your team?", sub: "Nemo works the same for one person or a hundred.", multi: false, options: &[
+        ("1", "Just me"), ("10", "2 to 10"), ("50", "11 to 50"), ("200", "51 to 200"), ("more", "More than 200")] },
+    Question { title: "Which languages do you speak at work?", sub: "Mix them freely; Nemo keeps up.", multi: true, options: &[
+        ("en", "English"), ("hinglish", "Hinglish"), ("hi", "हिंदी"), ("ur", "اردو")] },
+    Question { title: "Where does your team talk?", sub: "You'll connect it after signing in.", multi: true, options: &[
+        ("slack", "Slack"), ("teams", "Microsoft Teams"), ("gchat", "Google Chat"), ("discord", "Discord")] },
+];
+/// welcome + questions + sign-in
+const STEPS: usize = QUESTIONS.len() + 2;
+
+/// A screen entering from the side it's moving toward, the way the next page of a book does.
+fn step_in() -> Transition {
+    Transition::offset(28.0, 0.0).combined(Transition::opacity()).combined(Transition::blur(6.0))
+}
+
+fn primary(label: &str, enabled: bool) -> El {
+    let b = row().h(44.0).px(22.0).radius(22.0).items_center().justify_center().role("button").label(label).focusable(enabled)
+        .motion(rune::tok::motion::SNAPPY)
+        .child(text(label.to_string()).font(t(14.0, 650.0)).color(if enabled { Color::WHITE } else { ink3() }));
+    if enabled { b.fill(ink()).hover_fill(c("#2b2e36")).press_fill(c("#000000")).shadow(4.0, 14.0, c("#16181d33")) } else { b.fill(soft()) }
+}
+
+fn onboarding(s: &AppState) -> El {
+    let o = &s.onboard;
+    let step = o.step.min(STEPS - 1);
+    // progress: grows a segment per screen
+    let bar = el().w_full().h(4.0).radius(2.0).fill(c("#ece7e0"))
+        .child(el().key("progress").h_full().radius(2.0).fill(accent()).w_frac((step as f32 + 1.0) / STEPS as f32).motion(rune::tok::motion::SMOOTH));
+    let back = (step > 0).then(|| row().key("ob-back").role("button").label("Back").focusable(true).h(32.0).px(12.0).radius(16.0).items_center()
+        .hover_fill(c("#ece7e0")).motion(rune::tok::motion::SNAPPY)
+        .on_press(|s: &mut AppState| s.onboard.step = s.onboard.step.saturating_sub(1))
+        .child(text("← Back").font(t(13.0, 550.0)).color(ink2())));
+    let top = row().w_full().h(40.0).items_center().gap(14.0)
+        .child(el().w(84.0).children(back))
+        .child(el().grow(1.0).child(bar))
+        .child(el().w(84.0).items_end().children((step > 0 && step < STEPS - 1).then(|| row().key("ob-skip").role("button").label("Skip").focusable(true)
+            .h(32.0).px(12.0).radius(16.0).items_center().hover_fill(c("#ece7e0"))
+            .on_press(|s: &mut AppState| s.onboard.step = STEPS - 1)
+            .child(text("Skip").font(t(13.0, 550.0)).color(ink3())))));
+
+    let screen = match step {
+        0 => welcome(),
+        n if n == STEPS - 1 => sign_in(s),
+        n => question(s, n - 1),
+    };
+    col().w_full().h_full().fill(c("#f6f3ee")).pt(44.0).px(40.0).pb(36.0).gap(10.0)
+        .child(top)
+        .child(col().key(format!("ob-step-{step}")).w_full().grow(1.0).items_center().justify_center().transition(step_in()).child(screen))
+}
+
+fn welcome() -> El {
+    let stagger = Stagger::new(0.09);
+    let line = |i: usize, e: El| e.transition(rise()).enter_delay(0.15 + stagger.delay(i, 4));
+    let mark = el().size(88.0, 88.0).radius(24.0).fill(pill_bg()).center().shadow(10.0, 30.0, c("#ff6a3d33"))
+        .transition(Transition::scale(0.6).combined(Transition::opacity()))
+        .child(wave(accent(), true));
+    col().items_center().gap(18.0).max_w(460.0)
+        .child(mark)
+        .child(line(0, text("Say it once. It lands.").font(t(34.0, 750.0)).color(ink())))
+        .child(line(1, text("Hold a key, say who should do what. Nemo posts it, tags them, opens the ticket and follows up until it's done.")
+            .w(440.0).wrap().align(rune::Align::Center).font(t(14.5, 400.0)).color(ink2())))
+        .child(line(2, el().h(10.0)))
+        .child(line(3, primary("Get started", true).key("ob-start").on_press(|s: &mut AppState| s.onboard.step = 1)))
+}
+
+fn question(s: &AppState, qi: usize) -> El {
+    let q = &QUESTIONS[qi];
+    let picked = &s.onboard.picks[qi];
+    let stagger = Stagger::new(0.045);
+    let n = q.options.len();
+    let options = q.options.iter().enumerate().map(|(i, &(id, label))| {
+        let on = picked.contains(&i);
+        let multi = q.multi;
+        let mark = if multi {
+            el().size(20.0, 20.0).radius(6.0).center().motion(rune::tok::motion::SNAPPY)
+                .fill(if on { accent() } else { Color::WHITE }).border(1.5, if on { accent() } else { c("#cfc9c0") })
+                .children(on.then(|| text("✓").key("tick").font(t(12.0, 800.0)).color(Color::WHITE).transition(Transition::scale(0.3).combined(Transition::opacity()))))
+        } else {
+            el().size(20.0, 20.0).radius(10.0).motion(rune::tok::motion::SNAPPY).border(if on { 6.0 } else { 1.5 }, if on { accent() } else { c("#cfc9c0") })
+        };
+        let lead = (qi == QUESTIONS.len() - 1).then(|| brand_sized(id, 22.0));
+        row().key(format!("q{qi}-{id}")).w(420.0).h(54.0).px(18.0).gap(14.0).radius(14.0).items_center()
+            .role(if multi { "checkbox" } else { "radio" }).label(label).focusable(true)
+            .fill(if on { c("#fff4ee") } else { Color::WHITE }).border(1.5, if on { c("#ffb899") } else { c("#ebe5dc") })
+            .hover_border(if on { c("#ff9a70") } else { c("#d8d1c6") }).press_scale(0.98)
+            .shadow(if on { 3.0 } else { 1.0 }, if on { 12.0 } else { 3.0 }, if on { c("#ff6a3d26") } else { c("#16181d0d") })
+            .motion(rune::tok::motion::SNAPPY)
+            .transition(rise()).enter_delay(0.12 + stagger.delay(i, n))
+            .on_press(move |s: &mut AppState| {
+                let p = &mut s.onboard.picks[qi];
+                if multi {
+                    if let Some(at) = p.iter().position(|&x| x == i) { p.remove(at); } else { p.push(i); }
+                } else {
+                    *p = vec![i];
+                }
+            })
+            .child(mark)
+            .children(lead)
+            .child(text(label).font(t(14.5, if on { 650.0 } else { 520.0 })).color(ink()))
+    });
+    let ready = !picked.is_empty();
+    let next = primary("Continue", ready).key("ob-next");
+    let next = if ready { next.on_press(|s: &mut AppState| s.onboard.step += 1) } else { next };
+    col().items_center().gap(10.0)
+        .child(text(format!("{} of {}", qi + 1, QUESTIONS.len())).font(t(12.0, 650.0).features("'tnum' 1")).color(accent_ink()).transition(rise()))
+        .child(text(q.title).font(t(28.0, 750.0)).color(ink()).transition(rise()).enter_delay(0.04))
+        .child(text(q.sub).font(t(14.0, 400.0)).color(ink2()).pb(14.0).transition(rise()).enter_delay(0.08))
+        .child(col().gap(10.0).children(options))
+        .child(el().h(10.0))
+        .child(next.transition(rise()).enter_delay(0.12 + stagger.delay(n, n + 1)))
+}
+
+/// Last screen: sign in to Nemo with Google or GitHub.
+fn sign_in(s: &AppState) -> El {
+    let stagger = Stagger::new(0.07);
+    let option = |i: usize, provider: &'static str, label: &str| {
+        let busy = s.signing_in == Some(provider);
+        let mut b = row().key(format!("signin-{provider}")).w(340.0).h(52.0).px(18.0).gap(12.0).radius(26.0).items_center().justify_center()
+            .role("button").label(label).focusable(true)
+            .fill(Color::WHITE).border(1.5, c("#ebe5dc")).hover_border(c("#cfc9c0")).press_scale(0.98).shadow(2.0, 8.0, c("#16181d10"))
+            .motion(rune::tok::motion::SNAPPY)
+            .transition(rise()).enter_delay(0.2 + stagger.delay(i, 2))
+            .child(el().size(20.0, 20.0).child(brand_sized(provider, 20.0)))
+            .child(text(if busy { "Finish in your browser…".to_string() } else { label.to_string() }).font(t(14.5, 620.0)).color(ink()))
+            .on_press(move |s: &mut AppState| {
+                if s.signing_in.is_none() {
+                    crate::with_engine(|e| e.sign_in(provider));
+                }
+            });
+        if busy {
+            b = b.looping(LoopSpec::scale(0.985, 0.0, 0.9, 1.0));
+        }
+        b
+    };
+    let err = s.login_error.clone().map(|e| text(e).key("signin-error").w(340.0).wrap().align(rune::Align::Center).font(t(12.5, 400.0)).color(c("#c23b3b")).transition(rise()));
+    col().items_center().gap(14.0)
+        .child(logo(56.0).transition(Transition::scale(0.6).combined(Transition::opacity())))
+        .child(text("You're all set. Sign in to start.").font(t(28.0, 750.0)).color(ink()).transition(rise()).enter_delay(0.06))
+        .child(text("Your account keeps your handoffs. Sign-in stays in this laptop's keychain.").font(t(14.0, 400.0)).color(ink2()).pb(12.0).transition(rise()).enter_delay(0.1))
+        .child(option(0, "google", "Continue with Google"))
+        .child(option(1, "github", "Continue with GitHub"))
+        .children(err)
 }
 
 fn accounts(s: &AppState) -> El {
@@ -389,7 +637,11 @@ fn accounts(s: &AppState) -> El {
         let form = (s.form == Some(kind) && !s.trackers.contains_key(kind)).then(|| tracker_form(s, kind));
         col().w_full().gap(8.0).child(r).children(form)
     });
+    let who = s.login.clone().unwrap_or_default();
+    let nemo = account_row("Nemo account", format!("Signed in as {who}"),
+        button("Sign out", false).key("nemo-signout").on_press(|_: &mut AppState| crate::with_engine(|e| e.sign_out())), s.login_provider);
     col().w_full().gap(28.0)
+        .child(col().w_full().gap(10.0).child(subhead("Nemo", "The account your handoffs belong to.")).child(nemo))
         .child(col().w_full().gap(10.0).child(subhead("Chat apps", "Where handoffs are posted and people are tagged.")).children(chat_rows))
         .child(col().w_full().gap(10.0).child(subhead("Trackers", "Where tickets are opened, assigned and commented on.")).children(tracker_rows))
 }
@@ -523,25 +775,35 @@ fn choice(key: String, title: &str, sub: &str, on: bool, pick: impl Fn(&mut AppS
 }
 
 fn sidebar(s: &AppState) -> El {
+    let stagger = Stagger::new(0.03);
     let items = PAGES.map(|(p, label, _)| {
         let on = s.page == p;
-        let item = row().key(format!("nav-{p:?}")).role("button").label(label).focusable(true).w_full().h(32.0).px(10.0).radius(8.0).items_center()
-            .fill(if on { Color::WHITE } else { Color::TRANSPARENT }).motion(rune::tok::motion::SNAPPY)
+        let i = PAGES.iter().position(|(q, ..)| *q == p).unwrap_or(0);
+        let item = row().key(format!("nav-{p:?}")).role("button").label(label).focusable(true).w_full().h(38.0).px(12.0).gap(11.0).radius(10.0).items_center()
+            .fill(if on { c("#ebe5dc") } else { Color::TRANSPARENT }).motion(rune::tok::motion::SNAPPY).press_scale(0.98)
+            .transition(Transition::offset(-10.0, 0.0).combined(Transition::opacity())).enter_delay(stagger.delay(i, PAGES.len()))
             .on_press(move |s: &mut AppState| s.page = p)
-            .child(text(label).font(t(13.0, if on { 600.0 } else { 500.0 })).color(if on { ink() } else { ink2() }));
-        if on { item.shadow(1.0, 3.0, c("#14161c14")) } else { item.hover_fill(c("#e6e8ec")) }
+            .child(icon(page_icon(p), 17.0).color(if on { ink() } else { ink2() }))
+            .child(text(label).font(t(14.0, if on { 650.0 } else { 520.0 })).color(if on { ink() } else { ink2() }));
+        if on { item } else { item.hover_fill(c("#efeae3")) }
     });
     let state = row().gap(7.0).items_center()
-        .child(el().size(7.0, 7.0).radius(3.5).fill(if s.ready { ok() } else { c("#d99a00") }))
-        .child(text(if s.ready { "Ready" } else { "Not ready" }).font(t(12.0, 600.0)).color(ink()));
-    col().w(210.0).h_full().pt(48.0).pb(18.0).px(12.0).gap(2.0).fill(c("#f1f2f4"))
-        .child(row().px(8.0).pb(20.0).gap(10.0).items_center().child(logo(28.0)).child(text("Nemo").font(t(16.0, 700.0)).color(ink())))
+        .child(el().size(8.0, 8.0).radius(4.0).fill(if s.ready { ok() } else { c("#d99a00") })
+            .looping(LoopSpec::scale(0.75, 0.0, 1.2, 1.0)))
+        .child(text(if s.ready { "Ready" } else { "Not ready" }).font(t(12.5, 650.0)).color(ink()));
+    let who = s.login.clone().map(|w| row().w_full().gap(9.0).items_center().pt(10.0)
+        .child(el().size(26.0, 26.0).radius(13.0).fill(accent_soft()).center()
+            .child(text(w.chars().next().unwrap_or('•').to_uppercase().to_string()).font(t(12.0, 700.0)).color(accent_ink())))
+        .child(text(w).grow(1.0).shrink().font(t(12.5, 550.0)).color(ink()).truncate()));
+    col().w(228.0).h_full().pt(52.0).pb(20.0).px(14.0).gap(3.0)
+        .child(row().px(8.0).pb(22.0).gap(10.0).items_center().child(logo(30.0)).child(text("Nemo").font(t(19.0, 750.0)).color(ink())))
         .children(items)
         .child(el().grow(1.0))
-        .child(col().w_full().px(8.0).gap(4.0)
+        .child(col().w_full().padding(14.0).gap(4.0).radius(14.0).fill(c("#efeae3"))
             .child(state)
             .child(text(s.status.clone()).key("status").w_full().wrap().font(t(11.5, 400.0)).color(ink2()))
-            .child(text(format!("This laptop: {} GB RAM", s.ram_gb)).font(t(11.5, 400.0)).color(ink3())))
+            .child(text(format!("This laptop: {} GB RAM", s.ram_gb)).font(t(11.5, 400.0)).color(ink3()))
+            .children(who))
 }
 
 fn home(s: &AppState) -> El {
@@ -611,7 +873,25 @@ fn home(s: &AppState) -> El {
                 .child(button("Copy", false).key(format!("copy-{i}")).on_press(move |_: &mut AppState| crate::screen::set_clipboard(&copy)))
         }));
 
-    col().w_full().gap(28.0).children(setup).child(keys).child(stats).child(recent)
+    let hero = row().key("hero").w_full().h(150.0).px(28.0).radius(20.0).items_center().gap(20.0).fill(pill_bg())
+        .shadow(8.0, 26.0, c("#16181d2e")).transition(Transition::scale(0.97).combined(Transition::opacity())).enter_delay(0.05)
+        .child(col().grow(1.0).shrink().gap(6.0)
+            .child(text("Say it once. It lands.").font(t(24.0, 750.0)).color(c("#f3ece2")))
+            .child(text(format!("Hold {} and say who should do what. Nemo posts, tags and follows up.", models::hotkey_label(&s.settings.hotkey)))
+                .w_full().wrap().font(t(13.0, 400.0)).color(c("#b9b2a8"))))
+        .child(el().size(86.0, 86.0).radius(43.0).fill(c("#ff6a3d1f")).center().looping(LoopSpec::scale(0.92, 0.0, 2.4, 1.0))
+            .child(wave(accent(), true)));
+    let _ = stats; // the numbers live in the rail on the right
+    let rail_stat = |n: String, label: &str, i: usize| row().gap(8.0).items_end()
+        .transition(rise()).enter_delay(0.12 + 0.06 * i as f32)
+        .child(text(n).font(t(34.0, 300.0).features("'tnum' 1")).color(ink()))
+        .child(text(label.to_string()).pb(6.0).font(t(13.5, 450.0)).color(ink2()));
+    let rail = col().key("rail").w(230.0).padding(22.0).gap(14.0).radius(18.0).fill(c("#f8f5f0")).border(1.0, c("#efeae3"))
+        .child(rail_stat(s.handoffs.len().to_string(), "handoffs", 0))
+        .child(rail_stat(done.to_string(), "done", 1))
+        .child(rail_stat(s.words_typed.to_string(), "words typed", 2));
+    let main = col().grow(1.0).shrink().min_w(0.0).gap(26.0).child(hero).children(setup).child(keys).child(recent);
+    row().w_full().gap(22.0).items_start().child(main).child(rail)
 }
 
 fn dictionary(s: &AppState) -> El {
@@ -687,6 +967,12 @@ pub fn app_view(s: &AppState, _: &mut Cx<AppState>) -> El {
     if let Some(u) = &s.demo {
         return el().w_full().h_full().fill(c("#eef1f5")).child(overlay_el::<AppState>(u));
     }
+    if !s.login_checked {
+        return el().w_full().h_full().fill(c("#fafafb"));
+    }
+    if s.login.is_none() {
+        return onboarding(s);
+    }
     let (_, title, sub) = PAGES.iter().find(|(p, ..)| *p == s.page).copied().unwrap_or(PAGES[0]);
     let body = match s.page {
         Page::Home => home(s),
@@ -697,16 +983,23 @@ pub fn app_view(s: &AppState, _: &mut Cx<AppState>) -> El {
         Page::Models => models_page(s),
         Page::Accounts => accounts(s),
     };
-    let page = col().key(format!("page-{:?}", s.page)).w_full().px(36.0).pt(48.0).pb(40.0).gap(26.0)
-        .transition(Transition::offset(0.0, 8.0).combined(Transition::opacity()))
-        .child(col().gap(5.0)
-            .child(text(title).font(t(24.0, 700.0)).color(ink()))
-            .child(text(sub).w_full().wrap().font(t(13.0, 400.0)).color(ink2())))
+    let heading = if s.page == Page::Home {
+        format!("Welcome back{}!", s.login.as_deref().map(|w| format!(", {}", w.split(['@', ' ']).next().unwrap_or(w))).unwrap_or_default())
+    } else {
+        title.to_string()
+    };
+    let page = col().key(format!("page-{:?}", s.page)).w_full().px(40.0).pt(40.0).pb(40.0).gap(26.0)
+        .transition(Transition::offset(0.0, 12.0).combined(Transition::opacity()).combined(Transition::blur(4.0)))
+        .child(col().gap(6.0)
+            .child(text(heading).font(t(28.0, 750.0)).color(ink()))
+            .children((s.page != Page::Home).then(|| text(sub).w_full().wrap().font(t(13.5, 400.0)).color(ink2()))))
         .child(body);
-    row().w_full().h_full().fill(c("#fafafb"))
+    let panel = col().key("content").grow(1.0).h_full().min_h(0.0).radius(22.0).fill(Color::WHITE).border(1.0, c("#ece6dd"))
+        .shadow(2.0, 18.0, c("#16181d0f"))
+        .scroll(rune::ScrollSpec { stick_bottom: false }).child(page);
+    row().w_full().h_full().fill(c("#f6f3ee")).pr(14.0).pt(14.0).pb(14.0)
         .child(sidebar(s))
-        .child(el().w(1.0).h_full().fill(line()))
-        .child(col().key("content").grow(1.0).h_full().min_h(0.0).scroll(rune::ScrollSpec { stick_bottom: false }).child(page))
+        .child(panel)
 }
 
 // ---- headless scenes ----------------------------------------------------------------------
@@ -717,6 +1010,7 @@ fn sample_preview(lang: &str, msg: &str) -> Preview {
 
 pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("connected", |s| {
+        load_logos(std::sync::Arc::new(|| {}), true);
         s.page = Page::Accounts;
         s.chats.insert("slack", "riya · Acme".into());
         s.chats.insert("teams", "Riya Sen · Acme Corp".into());

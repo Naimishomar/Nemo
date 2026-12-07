@@ -100,8 +100,8 @@ async fn client(url: &str) -> Result<RelayClient<tonic::transport::Channel>> {
 
 /// "Connect": asks the relay for the sign-in URL, hands it to `open`, then waits for the
 /// user to approve in the browser and returns the account.
-pub async fn link(url: &str, provider: &str, state: &str, open: impl FnOnce(String)) -> Result<Account> {
-    let mut events = client(url).await?.link(LinkRequest { provider: provider.into(), state: state.into() }).await?.into_inner();
+pub async fn link(url: &str, provider: &str, state: &str, login: Option<crate::pb::Login>, open: impl FnOnce(String)) -> Result<Account> {
+    let mut events = client(url).await?.link(LinkRequest { provider: provider.into(), state: state.into(), login }).await?.into_inner();
     let mut open = Some(open);
     while let Some(ev) = events.message().await? {
         match ev.kind {
