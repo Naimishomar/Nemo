@@ -114,8 +114,6 @@ impl Choice {
 /// The card lists this many; any other option can still be picked by saying its name.
 const MAX_SHOWN: usize = 6;
 
-type Spec = (String, tokio::task::JoinHandle<Result<Option<String>>>);
-
 #[derive(Default)]
 struct Session {
     turns: Vec<String>,
@@ -125,9 +123,6 @@ struct Session {
     everyone: bool,
     /// the open "kaun sa?" question
     question: Option<Vec<Choice>>,
-    /// the message being pulled out of what was said so far, started before any question is
-    /// asked so the answer to it doesn't wait on the model
-    spec: Option<Spec>,
     recipient: Option<chat::User>,
     escalate: Option<chat::User>,
     language: Option<String>,
@@ -722,14 +717,6 @@ impl Engine {
             s.turns.push(text.clone());
         }
         let said = s.turns.join("\n");
-        // Start pulling the message out now; if a question comes next, it is ready by the answer.
-        if s.spec.as_ref().is_none_or(|(k, _)| *k != said) {
-            if let Some((_, h)) = s.spec.take() {
-                h.abort();
-            }
-            let (llm, t) = (llm.clone(), said.clone());
-            s.spec = Some((said.clone(), tokio::spawn(async move { extract(&llm, &t).await })));
-        }
 
         // Routing is deterministic and runs before any model call, so a missing answer costs no model time.
         let (_, tail) = route::split_escalation(&said);
@@ -841,15 +828,11 @@ impl Engine {
             self.ask("Slack, Teams, Google Chat ya Discord?", None);
             return Ok(());
         };
-        let intent = match s.spec.take() {
-            Some((k, h)) if k == said => h.await??,
-            Some((_, h)) => {
-                h.abort();
-                extract(llm, &said).await?
-            }
-            None => extract(llm, &said).await?,
-        };
-        let Some(intent) = intent else {
+        // The message is pulled out by rules (route::message), not the model: who, where, ticket and
+        // follow-up words are dropped, the rest is what to send.
+        let mut names: Vec<&str> = chats.values().flat_map(|c| c.channels.iter().map(|ch| ch.name.as_str()).chain(c.users.iter().map(|u| u.name.as_str()))).collect();
+        names.extend(trackers.iter().flat_map(|t| t.projects.iter().flat_map(|p| [p.key.as_str(), p.name.as_str()])));
+        let Some(intent) = route::message(&said, &names) else {
             self.ask("Kya bolna hai?", None);
             return Ok(());
         };
@@ -897,12 +880,7 @@ impl Engine {
                             Some(email) => t.user_by_email(email).await?,
                             None => None,
                         };
-                        let brain = self.brain.read().await;
-                        let title = match brain.as_ref() {
-                            Some(b) => b.llm.chat(TITLE_PROMPT, &[], &d.intent).await?,
-                            None => d.intent.clone(),
-                        };
-                        t.create(project, title.trim().trim_matches('"'), &body, assignee.as_deref(), d.urgent).await?
+                        t.create(project, &route::title(&d.intent), &body, assignee.as_deref(), d.urgent).await?
                     }
                 })
             }
@@ -1181,24 +1159,6 @@ fn say(text: &str) {
 }
 
 const NO_CHAT: &str = "Pehle Slack, Teams, Google Chat ya Discord connect karo";
-
-const TITLE_PROMPT: &str = "Write a short ticket title in English (at most 8 words) for this request. No quotes, no trailing period. Output only the title.";
-
-const EXTRACT_PROMPT: &str = "Extract the message content from a spoken instruction. Remove routing words (tag karke, bolo, \
-bhejo, group me, which language, ticket bana do, follow-up times, who to escalate to). Fix obvious speech-recognition typos. Keep the speaker's language. Rewrite reported speech \
-(\"bolo ki tumne...\") as the direct message. If there is no message content, output NONE. Output only the message.";
-const EXTRACT_SHOTS: &[(&str, &str)] = &[
-    ("Priya ko bolo ki kal ki meeting cancel hai, general group me", "Kal ki meeting cancel hai."),
-    ("devops group me jaao", "NONE"),
-    ("tell Rahul in the backend channel to review my PR, in English", "Please review my PR."),
-    ("Aman ko bolo staging deploy kar de, 2 ghante me check karna, nahi kare to Rahul ko batana, devops me ticket bana do", "Staging deploy kar do."),
-];
-
-/// The message in the speaker's own language, routing words removed. None if nothing was said yet.
-async fn extract(llm: &llm::Llm, said: &str) -> Result<Option<String>> {
-    let out = llm.chat(EXTRACT_PROMPT, EXTRACT_SHOTS, said).await?;
-    Ok(Some(out).filter(|o| !o.is_empty() && !o.eq_ignore_ascii_case("none")))
-}
 
 async fn translate(llm: &llm::Llm, intent: &str, language: &str) -> Result<String> {
     // Speakers mostly talk Hinglish; skip a model round-trip when it is already Roman-script.
