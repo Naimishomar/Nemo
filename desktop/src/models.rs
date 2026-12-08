@@ -79,11 +79,52 @@ pub fn recommended(kind: Kind, ram_gb: u32) -> &'static Model {
 }
 
 pub fn ram_gb() -> u32 {
-    // ponytail: macOS only via sysctl; add GlobalMemoryStatusEx / /proc/meminfo with the Windows and Linux builds.
-    std::process::Command::new("sysctl").args(["-n", "hw.memsize"]).output().ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .map_or(8, |b| (b / (1 << 30)) as u32)
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("sysctl").args(["-n", "hw.memsize"]).output().ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .map_or(8, |b| (b / (1 << 30)) as u32)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        struct MemoryStatusEx {
+            dw_length: u32,
+            dw_memory_load: u32,
+            ull_total_phys: u64,
+            ull_avail_phys: u64,
+            ull_total_page_file: u64,
+            ull_avail_page_file: u64,
+            ull_total_virtual: u64,
+            ull_avail_virtual: u64,
+            ull_avail_extended_virtual: u64,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+        }
+        let mut status = MemoryStatusEx {
+            dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+            dw_memory_load: 0,
+            ull_total_phys: 0,
+            ull_avail_phys: 0,
+            ull_total_page_file: 0,
+            ull_avail_page_file: 0,
+            ull_total_virtual: 0,
+            ull_avail_virtual: 0,
+            ull_avail_extended_virtual: 0,
+        };
+        if unsafe { GlobalMemoryStatusEx(&mut status) } != 0 {
+            (status.ull_total_phys / (1 << 30)) as u32
+        } else {
+            8
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        8
+    }
 }
 
 /// Downloads into `<file>.part`, resuming from where a previous attempt stopped, then renames.
@@ -193,5 +234,11 @@ mod tests {
         assert_eq!(recommended(Kind::Llm, 8).id, "qwen3-4b");
         assert_eq!(recommended(Kind::Llm, 32).id, "qwen3-8b");
         assert!(recommended(Kind::Llm, 16).min_ram_gb <= 16);
+    }
+
+    #[test]
+    fn ram_gb_returns_sane_value() {
+        let gb = ram_gb();
+        assert!((1..=4096).contains(&gb), "unexpected ram_gb: {gb}");
     }
 }

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 /// Local llama.cpp server kept warm for the app's lifetime. Separate process so ggml from
 /// whisper-rs and llama.cpp never link into one binary (duplicate symbols).
 pub struct Llm {
-    child: std::sync::Mutex<Child>,
+    child: std::sync::Mutex<Option<Child>>,
     url: String,
     http: reqwest::Client,
 }
@@ -19,7 +19,7 @@ impl Llm {
             .stderr(Stdio::null())
             .spawn()
             .with_context(|| format!("failed to spawn {bin}"))?;
-        let llm = Self { child: std::sync::Mutex::new(child), url: format!("http://127.0.0.1:{port}"), http: reqwest::Client::new() };
+        let llm = Self { child: std::sync::Mutex::new(Some(child)), url: format!("http://127.0.0.1:{port}"), http: reqwest::Client::new() };
 
         let t = Instant::now();
         loop {
@@ -28,7 +28,7 @@ impl Llm {
                     break;
                 }
             }
-            if let Some(code) = llm.child.lock().unwrap().try_wait()? {
+            if let Some(code) = llm.child.lock().unwrap().as_mut().and_then(|c| c.try_wait().transpose()).transpose()? {
                 bail!("llama-server exited early ({code}); is port {port} free?");
             }
             if t.elapsed() > Duration::from_secs(120) {
@@ -61,7 +61,14 @@ impl Llm {
     }
 
     pub fn kill(&self) {
-        let _ = self.child.lock().unwrap().kill();
+        if let Some(child) = self.child.lock().unwrap().as_mut() {
+            let _ = child.kill();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn mock(url: String) -> Self {
+        Self { child: std::sync::Mutex::new(None), url, http: reqwest::Client::new() }
     }
 }
 

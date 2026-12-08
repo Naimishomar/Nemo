@@ -1355,33 +1355,41 @@ impl Engine {
                 if answerable {
                     *self.last_incoming.lock().unwrap() = Some((provider, d.seq, Instant::now()));
                 }
-                let (label, line) = match kind {
-                    pb::DeliveryKind::Reminder => ("Reminder", self.l(format!("Reminder of {}'s task: {}", d.from_name, d.text), format!("Yaad dila raha hoon, {} ka kaam: {}", d.from_name, d.text))),
-                    pb::DeliveryKind::Escalation => ("Escalation", self.l(format!("{}'s task isn't accepted yet: {}", d.from_name, d.text), format!("{} ka kaam abhi tak accept nahi hua: {}", d.from_name, d.text))),
-                    pb::DeliveryKind::Message => ("", self.l(format!("{} says: {}", d.from_name, d.text), format!("{} ne kaha: {}", d.from_name, d.text))),
-                };
-                let inc = Incoming {
-                    provider,
-                    seq: d.seq,
-                    label: label.into(),
-                    from: d.from_name.clone(),
-                    channel: d.channel.clone(),
-                    text: d.text.clone(),
-                    ticket: Some(d.ticket_key.clone()).filter(|k| !k.is_empty()),
-                    answerable,
-                };
-                self.ui.update(move |u, tx| {
-            tx.animated(); // engine updates aren't input, so ask for the card and pill motion explicitly
-                    u.phase = Phase::Incoming;
-                    u.incoming = Some(inc);
-                });
-                let (me, seq) = (self.clone(), d.seq);
-                std::thread::spawn(move || {
-                    if std::process::Command::new("say").arg(&line).status().map_or(false, |s| s.success()) {
+                let (me, seq, provider) = (self.clone(), d.seq, provider);
+                self.rt.spawn(async move {
+                    let settings = me.settings();
+                    let brain_guard = me.brain.read().await;
+                    let text = translate_incoming(
+                        brain_guard.as_ref().map(|b| b.llm.as_ref()),
+                        &d.text,
+                        &settings.default_lang,
+                    )
+                    .await;
+                    drop(brain_guard);
+                    let (label, line) = format_incoming_line(&settings.ui_lang, kind, &d.from_name, &text);
+                    let inc = Incoming {
+                        provider,
+                        seq,
+                        label: label.into(),
+                        from: d.from_name,
+                        channel: d.channel,
+                        text,
+                        ticket: Some(d.ticket_key).filter(|k| !k.is_empty()),
+                        answerable,
+                    };
+                    me.ui.update(move |u, tx| {
+                        tx.animated(); // engine updates aren't input, so ask for the card and pill motion explicitly
+                        u.phase = Phase::Incoming;
+                        u.incoming = Some(inc);
+                    });
+                    let heard = tokio::task::spawn_blocking(move || speak_blocking(&line))
+                    .await
+                    .unwrap_or(false);
+                    if heard {
                         me.links[provider].relay.ack(seq, pb::AckKind::Heard, "");
                     }
                     // Leave the card up long enough to press Accept / Busy / Done.
-                    std::thread::sleep(Duration::from_secs(if answerable { 12 } else { 3 }));
+                    tokio::time::sleep(Duration::from_secs(if answerable { 12 } else { 3 })).await;
                     let still = me.last_incoming.lock().unwrap().is_some_and(|(_, s, _)| s == seq) || !answerable;
                     if still && me.session.try_lock().map_or(false, |s| s.idle()) {
                         me.show(Phase::Idle, "", None);
@@ -1495,9 +1503,45 @@ fn handoff_row(t: &pb::Task, c: &Chat, now: i64) -> HandoffRow {
     }
 }
 
-// ponytail: macOS `say`; swap for a cross-platform TTS with the Windows/Linux builds.
+fn speak_blocking(text: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("say").arg(text).status().map_or(false, |s| s.success())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let Ok(mut child) = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Speak([Console]::In.ReadToEnd())",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            return false;
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(text.as_bytes());
+        }
+        child.wait().map_or(false, |s| s.success())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = text;
+        false
+    }
+}
+
 fn say(text: &str) {
-    let _ = std::process::Command::new("say").arg(text).spawn();
+    let text = text.to_string();
+    std::thread::spawn(move || {
+        let _ = speak_blocking(&text);
+    });
 }
 
 const NO_CHAT: &str = "Pehle Slack, Teams, Google Chat ya Discord connect karo";
@@ -1565,13 +1609,146 @@ async fn refine(llm: &llm::Llm, text: &str) -> Result<String> {
 }
 
 async fn translate(llm: &llm::Llm, intent: &str, language: &str) -> Result<String> {
+    translate_with(llm, intent, language, true).await
+}
+
+async fn translate_with(llm: &llm::Llm, text: &str, language: &str, skip_ascii_hinglish: bool) -> Result<String> {
     // Speakers mostly talk Hinglish; skip a model round-trip when it is already Roman-script.
-    if language == "hinglish" && intent.is_ascii() {
-        return Ok(intent.to_string());
+    if skip_ascii_hinglish && language == "hinglish" && text.is_ascii() {
+        return Ok(text.to_string());
     }
     let system = format!(
         "Rewrite this workplace chat message in {}. Same meaning, same length, nothing added. Output only the message.",
         lang_desc(language).unwrap()
     );
-    llm.chat(&system, &[], intent).await
+    llm.chat(&system, &[], text).await
+}
+
+async fn translate_incoming(llm: Option<&llm::Llm>, text: &str, pref_lang: &str) -> String {
+    match llm {
+        Some(llm) if lang_desc(pref_lang).is_some() => {
+            translate_with(llm, text, pref_lang, false)
+                .await
+                .unwrap_or_else(|e| {
+                    eprintln!("[nemo] incoming translate: {e:#}");
+                    text.to_string()
+                })
+        }
+        _ => text.to_string(),
+    }
+}
+
+fn format_incoming_line(ui_lang: &str, kind: pb::DeliveryKind, from_name: &str, text: &str) -> (&'static str, String) {
+    let en = ui_lang == "en";
+    match kind {
+        pb::DeliveryKind::Reminder => (
+            "Reminder",
+            if en {
+                format!("Reminder of {from_name}'s task: {text}")
+            } else {
+                format!("Yaad dila raha hoon, {from_name} ka kaam: {text}")
+            },
+        ),
+        pb::DeliveryKind::Escalation => (
+            "Escalation",
+            if en {
+                format!("{from_name}'s task isn't accepted yet: {text}")
+            } else {
+                format!("{from_name} ka kaam abhi tak accept nahi hua: {text}")
+            },
+        ),
+        pb::DeliveryKind::Message => (
+            "",
+            if en {
+                format!("{from_name} says: {text}")
+            } else {
+                format!("{from_name} ne kaha: {text}")
+            },
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn mock_llm_server(status: &str, content: Option<&str>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let status = status.to_string();
+        let content = content.map(str::to_string);
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let body = match content {
+                    Some(c) => serde_json::json!({
+                        "choices": [{ "message": { "content": c } }]
+                    })
+                    .to_string(),
+                    None => r#"{"error":"mock failure"}"#.to_string(),
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[test]
+    fn incoming_lines_match_ui_lang_and_kind() {
+        assert_eq!(
+            format_incoming_line("en", pb::DeliveryKind::Message, "Aman", "Deploy staging"),
+            ("", "Aman says: Deploy staging".into())
+        );
+        assert_eq!(
+            format_incoming_line("hinglish", pb::DeliveryKind::Message, "Aman", "Staging deploy karo"),
+            ("", "Aman ne kaha: Staging deploy karo".into())
+        );
+        assert_eq!(
+            format_incoming_line("en", pb::DeliveryKind::Reminder, "Riya", "Check PR"),
+            ("Reminder", "Reminder of Riya's task: Check PR".into())
+        );
+        assert_eq!(
+            format_incoming_line("hinglish", pb::DeliveryKind::Escalation, "Rahul", "Server down"),
+            ("Escalation", "Rahul ka kaam abhi tak accept nahi hua: Server down".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn incoming_translation_falls_back_without_llm_or_unknown_lang() {
+        assert_eq!(translate_incoming(None, "Deploy staging", "hi").await, "Deploy staging");
+
+        let url = mock_llm_server("200 OK", Some("ignored")).await;
+        let llm = llm::Llm::mock(url);
+        assert_eq!(translate_incoming(Some(&llm), "Deploy staging", "fr").await, "Deploy staging");
+    }
+
+    #[tokio::test]
+    async fn incoming_ascii_english_translates_when_recipient_prefers_hinglish() {
+        let url = mock_llm_server("200 OK", Some("Staging deploy kar do")).await;
+        let llm = llm::Llm::mock(url);
+        let out = translate_incoming(Some(&llm), "Please deploy staging", "hinglish").await;
+        assert_eq!(out, "Staging deploy kar do");
+    }
+
+    #[tokio::test]
+    async fn incoming_translation_falls_back_on_llm_error() {
+        let url = mock_llm_server("500 Internal Server Error", None).await;
+        let llm = llm::Llm::mock(url);
+        let out = translate_incoming(Some(&llm), "Please deploy staging", "hi").await;
+        assert_eq!(out, "Please deploy staging");
+    }
+
+    #[tokio::test]
+    async fn sender_side_translate_skips_ascii_hinglish_without_network() {
+        let llm = llm::Llm::mock("http://127.0.0.1:1".into());
+        let out = translate(&llm, "Staging deploy kar do", "hinglish").await.unwrap();
+        assert_eq!(out, "Staging deploy kar do");
+    }
 }
